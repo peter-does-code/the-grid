@@ -86,6 +86,20 @@ test('tabte billeder: takten tæller skærmopdateringer, ikke rAF-kald', () => {
   assert.ok(fps > 55 && fps <= 61, `${fps.toFixed(1)} fps`);
 });
 
+test('forsinkede billeder tælles mod takten, ikke mod 20 ms', () => {
+  // Mål 30 på 60 Hz: hvert billede er 33 ms, og ingen af dem er forsinket.
+  const even = new FramePacer({ targetFps: 30 });
+  run(even, 60, 6);
+  assert.equal(even.lateFrames, 0);
+  assert.ok(even.frameStats.summary().over20 > 100, 'over20 siger intet ved 30 fps');
+  // Hvert syvende rAF kommer en periode for sent: nogle billeder er forsinket, men langt fra alle.
+  const bumpy = new FramePacer({ targetFps: 60 });
+  const frames = run(bumpy, 60, 6, { skip: (i) => i % 7 === 3 }).length;
+  assert.ok(bumpy.lateFrames > 20 && bumpy.lateFrames < frames / 3, `${bumpy.lateFrames} af ${frames}`);
+  bumpy.resetStats();
+  assert.equal(bumpy.lateFrames, 0);
+});
+
 test('efter en pause tegnes med det samme, og pausen er ikke en billedtid', () => {
   const pacer = new FramePacer();
   run(pacer, 60, 2);

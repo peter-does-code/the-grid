@@ -30,6 +30,7 @@
   const WINDOW = 300; // så mange rAF-intervaller indgår i estimatet
   const GAP_MS = 250; // længere pauser (visualizeren sov, vinduet var skjult) er ikke billedtider
   const SLOW_FRAME_MS = 20; // et billede over 20 ms er et hak ved 60 fps
+  const LATE = 1.25; // et billede er forsinket, når det kommer over en fjerdedel senere end takten
 
   /**
    * Deleren n: tegn på hver n-te skærmopdatering, så billedraten kommer så tæt på targetFps som skærmen tillader,
@@ -103,6 +104,7 @@
       this.phase = 0; // skærmopdateringer siden sidste tegnede billede
       this.rafStats = new FrameStats(); // tid mellem rAF-kald
       this.frameStats = new FrameStats(); // tid mellem tegnede billeder
+      this.lateFrames = 0; // tegnede billeder, der kom for sent i forhold til takten (ved 30 fps er alle over 20 ms)
     }
 
     /** Billedraten, der tegnes med, når opdateringsraten er kendt. */
@@ -126,6 +128,7 @@
     resetStats() {
       this.rafStats.reset();
       this.frameStats.reset();
+      this.lateFrames = 0;
     }
 
     /** Kaldes med hvert requestAnimationFrame-tidsstempel (ms). true: tegn dette billede. */
@@ -149,6 +152,9 @@
       }
       if (this.refreshHz === null) {
         // Indtil opdateringsraten kendes: en tidsgrænse, der skiller som deleren (ved kvadratrod 2 gange målet).
+        // Opdateringerne tælles også her, så deleren fortsætter i takt, når estimatet kommer (ellers gav skiftet ét
+        // billede, der kom en opdatering for sent).
+        this.phase += 1;
         if (!this.goalFps) return this.rendered(ts, true);
         return ts - this.lastRenderTs >= 1000 / (this.goalFps * Math.SQRT2) - 1 ? this.rendered(ts, true) : false;
       }
@@ -158,7 +164,11 @@
     }
 
     rendered(ts, measured) {
-      if (measured && this.lastRenderTs !== null) this.frameStats.add(ts - this.lastRenderTs);
+      if (measured && this.lastRenderTs !== null) {
+        const interval = ts - this.lastRenderTs;
+        this.frameStats.add(interval);
+        if (this.refreshHz !== null && interval > (LATE * 1000 * this.divisor) / this.refreshHz) this.lateFrames += 1;
+      }
       this.lastRenderTs = ts;
       this.phase = 0;
       return true;
