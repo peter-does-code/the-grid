@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { DefaultDeviceWatcher } = require('../src/main/audio-devices.js');
 const { scriptArgs, scriptPath } = require('../src/main/powershell.js');
 const { sendMediaKey } = require('../src/main/mediakeys.js');
@@ -26,10 +27,11 @@ test('PowerShell-scripts køres som filer, ikke som -EncodedCommand', () => {
   const args = scriptArgs('mediakey.ps1', ['-Vk', 179]);
   assert.ok(!args.includes('-EncodedCommand'));
   assert.deepEqual(args.slice(-4), ['-File', scriptPath('mediakey.ps1'), '-Vk', '179']);
-  // I den pakkede app ligger scripts uden for app.asar, som PowerShell ikke kan læse.
+  // I den pakkede app ligger scripts uden for app.asar, som PowerShell ikke kan læse. Skilletegnet foran filnavnet
+  // er platformens (path.sep), så testen også kører uden for Windows.
   assert.equal(
     scriptPath('mediakey.ps1', 'C:\\Programs\\The Grid\\resources\\app.asar\\src\\main\\ps'),
-    'C:\\Programs\\The Grid\\resources\\app.asar.unpacked\\src\\main\\ps\\mediakey.ps1'
+    `C:\\Programs\\The Grid\\resources\\app.asar.unpacked\\src\\main\\ps${path.sep}mediakey.ps1`
   );
 });
 
