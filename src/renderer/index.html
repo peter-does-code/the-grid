@@ -157,7 +157,9 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <dialog id="settings-dialog" class="dialog" aria-labelledby="settings-title">
+  <dialog id="settings-dialog" class="dialog docked" aria-labelledby="settings-title">
+    <div class="dock-resize" role="separator" aria-orientation="vertical"></div>
+    <div class="dock-split" role="separator" aria-orientation="horizontal" hidden></div>
     <div class="dialog-inner">
       <div class="dialog-title"><span id="settings-title" data-i18n="settings.title">SETTINGS</span><button class="dialog-close" type="button" data-close data-i18n-aria="dialog.close">×</button></div>
 
@@ -169,6 +171,7 @@
           <button type="button" class="btn" id="spotify-login" data-i18n="login.button">Log in with Spotify</button>
           <button type="button" class="btn" id="spotify-logout" data-i18n="logout.button" hidden>Log out</button>
         </div>
+        <label class="check"><input type="checkbox" id="set-follow-spotify"> <span data-i18n="settings.followSpotify">Show the playlist or album Spotify is playing</span></label>
         <details id="own-app" class="own-app">
           <summary data-i18n="settings.ownApp">Use your own Spotify developer app (advanced)</summary>
           <ol class="steps">
@@ -192,6 +195,7 @@
             <option value="grid" data-i18n="theme.grid">The Grid (Tron)</option>
             <option value="clu" data-i18n="theme.clu">Clu's regime (orange)</option>
             <option value="classic" data-i18n="theme.classic">Classic (Winamp)</option>
+            <option value="jurassic" data-i18n="theme.jurassic">Jurassic Grid (dinosaurs)</option>
           </select>
         </label>
         <label class="check"><input type="checkbox" id="set-intro"> <span data-i18n="settings.intro">Show the intro at startup</span></label>
@@ -219,6 +223,16 @@
         <label class="field"><span data-i18n="settings.cycle">Max seconds between changes</span> <input type="number" id="set-cycle" min="5" max="600" step="1"></label>
         <label class="field"><span data-i18n="settings.blend">Transition between presets (seconds)</span> <input type="number" id="set-blend" min="0" max="10" step="0.1"></label>
         <label class="check"><input type="checkbox" id="set-random"> <span data-i18n="settings.random">Random order</span></label>
+        <label class="check"><input type="checkbox" id="set-classic"> <span data-i18n="settings.classic">Classic Winamp mode: only the presets that came with MilkDrop in Winamp</span></label>
+        <label class="field"><span data-i18n="settings.maxFps">Speed (frames per second)</span>
+          <select id="set-max-fps" class="lcd-select">
+            <option value="30" data-i18n="settings.maxFps.30">30: classic Winamp, calm</option>
+            <option value="60" data-i18n="settings.maxFps.60">60: smooth</option>
+            <option value="0" data-i18n="settings.maxFps.0">Screen rate: fastest</option>
+          </select>
+        </label>
+        <label class="field"><span data-i18n="settings.reactivity">React to the music (%)</span> <input type="number" id="set-reactivity" min="20" max="130" step="5"></label>
+        <p class="muted" data-i18n="settings.reactivity.hint"></p>
       </section>
 
       <section class="dialog-section">
@@ -229,8 +243,6 @@
         <label class="check"><input type="checkbox" id="set-hardcuts"> <span data-i18n="settings.hardcuts"></span></label>
         <label class="check"><input type="checkbox" id="set-smart"> <span data-i18n="settings.smart"></span></label>
         <label class="check"><input type="checkbox" id="set-agc"> <span data-i18n="settings.agc"></span></label>
-        <label class="check"><input type="checkbox" id="set-punch"> <span data-i18n="settings.punch"></span></label>
-        <p class="muted" data-i18n="settings.punch.hint"></p>
         <label class="field"><span data-i18n="settings.latency">Delay the picture (ms)</span> <input type="number" id="set-latency" min="0" max="500" step="10"></label>
         <p class="muted" data-i18n="settings.latency.hint"></p>
       </section>
@@ -248,7 +260,9 @@
     </div>
   </dialog>
 
-  <dialog id="guide-dialog" class="dialog guide" aria-labelledby="guide-title">
+  <dialog id="guide-dialog" class="dialog guide docked" aria-labelledby="guide-title">
+    <div class="dock-resize" role="separator" aria-orientation="vertical"></div>
+    <div class="dock-split" role="separator" aria-orientation="horizontal" hidden></div>
     <div class="dialog-inner">
       <div class="dialog-title"><span id="guide-title" data-i18n="guide.title">SETUP</span><span id="guide-step" class="dialog-title-extra"></span></div>
       <section class="guide-page" data-page="welcome">
@@ -265,7 +279,7 @@
       </section>
       <section class="guide-page" data-page="sound" hidden>
         <h2 data-i18n="guide.sound.title"></h2>
-        <p data-i18n="guide.sound.text"></p>
+        <p id="guide-sound-text" data-i18n="guide.sound.text"></p>
         <div class="guide-meter"><div id="guide-meter-fill" class="guide-meter-fill"></div></div>
         <p id="guide-sound-status" class="status-line"></p>
       </section>
@@ -285,13 +299,15 @@
         <button type="button" class="btn" id="guide-skip" data-i18n="guide.skip">Skip</button>
         <span class="spacer"></span>
         <button type="button" class="btn" id="guide-back" data-i18n="guide.back">Back</button>
+        <button type="button" class="btn" id="guide-audio-only" data-i18n="guide.audioOnly">Just visualize what's playing</button>
         <button type="button" class="btn primary" id="guide-next" data-i18n="guide.next">Next</button>
       </div>
     </div>
   </dialog>
 
   <dialog id="presets-dialog" class="dialog wide docked" aria-labelledby="presets-title">
-    <div id="preset-resize" class="dock-resize" role="separator" aria-orientation="vertical"></div>
+    <div class="dock-resize" role="separator" aria-orientation="vertical"></div>
+    <div class="dock-split" role="separator" aria-orientation="horizontal" hidden></div>
     <div class="dialog-inner">
       <div class="dialog-title"><span id="presets-title"><span data-i18n="presets.title">PRESETS</span> <span id="preset-count" class="dialog-title-extra"></span></span><button class="dialog-close" type="button" data-close data-i18n-aria="dialog.close">×</button></div>
       <input id="preset-filter" class="lcd-input" type="search" data-i18n-placeholder="presets.filter" spellcheck="false" data-i18n-aria="presets.filter">
@@ -299,7 +315,9 @@
     </div>
   </dialog>
 
-  <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+  <dialog id="help-dialog" class="dialog docked" aria-labelledby="help-title">
+    <div class="dock-resize" role="separator" aria-orientation="vertical"></div>
+    <div class="dock-split" role="separator" aria-orientation="horizontal" hidden></div>
     <div class="dialog-inner">
       <div class="dialog-title"><span id="help-title" data-i18n="help.title">KEYBOARD SHORTCUTS</span><button class="dialog-close" type="button" data-close data-i18n-aria="dialog.close">×</button></div>
       <table class="help-table">
@@ -354,11 +372,14 @@
   <script src="../../node_modules/butterchurn-presets/lib/butterchurnPresetsMinimal.min.js"></script>
   <script src="../../node_modules/butterchurn-presets/lib/butterchurnPresetsNonMinimal.min.js"></script>
   <script src="presets/cream-of-the-crop.js"></script>
+  <script src="presets/winamp-classics.js"></script>
   <script src="presets/preset-stats.js"></script>
   <script src="presets/peter-picks.js"></script>
+  <script src="presets/dino-pack.js"></script>
   <script src="../shared/i18n.js"></script>
   <script src="../shared/format.js"></script>
   <script src="../shared/music-engine.js"></script>
+  <script src="../shared/song-memory.js"></script>
   <script src="../shared/flash-guard.js"></script>
   <script src="../shared/agc.js"></script>
   <script src="../shared/frame-pacer.js"></script>

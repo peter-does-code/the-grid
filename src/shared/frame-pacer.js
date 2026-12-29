@@ -4,15 +4,16 @@
  * Presets bevæger sig pr. tegnet billede: zoom, rotation, henfald og bass_thresh-detektoren i preset-ligningerne er
  * ikke korrigeret for billedraten (Butterchurn tæller kun tiden op med 1/fps). Uden loft løb de 2-2,4 gange så
  * hurtigt på en 120/144 Hz-skærm som ved 60 fps (MilkDrop i Winamp: højst 30 i fuld skærm, MilkDrop3: 60). Derfor
- * tegnes der på hver n-te skærmopdatering, hvor n er det mindste heltal, der giver højst MAX_FPS (76):
- * 60 og 75 Hz: hvert billede, 120 Hz: hvert andet (60), 144 Hz: hvert andet (72),
- * 165 Hz: hvert tredje (55), 240 Hz: hvert fjerde (60). En fast deler giver en jævn takt; en ren tidsgrænse ville
+ * tegnes der på hver n-te skærmopdatering, hvor n er den deler, der kommer tættest på målet (indstillingen Speed:
+ * 30 eller 60 billeder i sekundet, 0 = hver opdatering). Mål 60: 60 og 75 Hz hvert billede, 120 Hz hvert andet (60),
+ * 144 Hz hvert andet (72), 165 Hz hvert tredje (55), 240 Hz hvert fjerde (60). Mål 30: 60 Hz hvert andet (30),
+ * 120 Hz hvert fjerde (30), 144 Hz hvert femte (28,8). En fast deler giver en jævn takt; en ren tidsgrænse ville
  * skifte mellem 2 og 3 opdateringer på 144 Hz og hakke.
  *
  * Browseren kender ikke skærmens opdateringsrate. Den estimeres ud fra requestAnimationFrame-tidsstemplerne efter det
  * første sekund (indtil da gælder en tidsgrænse) og derefter igen hvert 5. sekund, så et vindue, der flyttes til en
  * anden skærm, får den rigtige deler. Når pc'en ikke kan følge med, kommer rAF sjældnere, estimatet falder, og der
- * tegnes på hvert rAF; billedraten kommer aldrig over loftet.
+ * tegnes på hvert rAF.
  *
  * FrameStats samler billedtider til selvtesten (median, 95-percentil, antal over 20 ms).
  * Ren JavaScript (ingen DOM), testet i test/frame-pacer.test.js.
@@ -23,20 +24,23 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const MAX_FPS = 76; // højeste billedrate; målet er 60, men 75 Hz-skærme tegnes 1:1 frem for at halveres til 37,5
-  const TOLERANCE = 1.04; // tidsstemplerne ryster: 144,5 Hz / 2 skal stadig tælle som 72, men 75 Hz ikke
+  const TARGET_FPS = 60; // målet, når intet andet er sagt (indstillingen Speed sætter det, se setTarget)
   const ESTIMATE_MS = 1000; // første estimat efter et sekund
   const REESTIMATE_MS = 5000; // derefter hvert 5. sekund
   const WINDOW = 300; // så mange rAF-intervaller indgår i estimatet
   const GAP_MS = 250; // længere pauser (visualizeren sov, vinduet var skjult) er ikke billedtider
   const SLOW_FRAME_MS = 20; // et billede over 20 ms er et hak ved 60 fps
 
-  /** Deleren n: tegn på hver n-te skærmopdatering, så billedraten højst er maxFps (med lidt tolerance). */
-  function divisorFor(refreshHz, maxFps = MAX_FPS) {
-    if (!(refreshHz > 0)) return 1;
-    let n = 1;
-    while (refreshHz / n > maxFps * TOLERANCE) n += 1;
-    return n;
+  /**
+   * Deleren n: tegn på hver n-te skærmopdatering, så billedraten kommer så tæt på targetFps som skærmen tillader,
+   * målt som forhold (75 Hz mod mål 60: 75 er tættere på end 37,5, så hvert billede tegnes). Uden mål (0): 1.
+   */
+  function divisorFor(refreshHz, targetFps = TARGET_FPS) {
+    if (!(refreshHz > 0) || !(targetFps > 0) || !Number.isFinite(targetFps)) return 1;
+    const ratio = refreshHz / targetFps;
+    const n = Math.max(1, Math.floor(ratio));
+    // n giver ratio/n gange målet, n + 1 giver (n + 1)/ratio gange under det: den mindste afvigelse vinder.
+    return ratio * ratio <= n * (n + 1) ? n : n + 1;
   }
 
   function percentile(sorted, p) {
@@ -88,8 +92,8 @@
   }
 
   class FramePacer {
-    constructor({ maxFps = MAX_FPS } = {}) {
-      this.maxFps = maxFps;
+    constructor({ targetFps = TARGET_FPS } = {}) {
+      this.goalFps = targetFps > 0 ? targetFps : 0; // 0 = hver skærmopdatering
       this.refreshHz = null; // estimeret opdateringsrate
       this.divisor = 1;
       this.intervals = [];
@@ -104,6 +108,13 @@
     /** Billedraten, der tegnes med, når opdateringsraten er kendt. */
     get targetFps() {
       return this.refreshHz ? this.refreshHz / this.divisor : null;
+    }
+
+    /** Nyt mål (indstillingen Speed): ca. så mange billeder i sekundet, 0 = hver skærmopdatering. Gælder med det samme. */
+    setTarget(fps) {
+      this.goalFps = fps > 0 ? fps : 0;
+      if (this.refreshHz !== null) this.divisor = divisorFor(this.refreshHz, this.goalFps);
+      this.phase = 0;
     }
 
     /** Efter et stop: det næste tidsstempel starter takten forfra, og pausen tæller ikke med. */
@@ -133,12 +144,13 @@
         const hz = estimateRefresh(this.intervals);
         if (hz) {
           this.refreshHz = hz;
-          this.divisor = divisorFor(hz, this.maxFps);
+          this.divisor = divisorFor(hz, this.goalFps);
         }
       }
       if (this.refreshHz === null) {
-        // Indtil opdateringsraten kendes: en tidsgrænse lige under 1/maxFps.
-        return ts - this.lastRenderTs >= 1000 / (this.maxFps * TOLERANCE) - 1 ? this.rendered(ts, true) : false;
+        // Indtil opdateringsraten kendes: en tidsgrænse, der skiller som deleren (ved kvadratrod 2 gange målet).
+        if (!this.goalFps) return this.rendered(ts, true);
+        return ts - this.lastRenderTs >= 1000 / (this.goalFps * Math.SQRT2) - 1 ? this.rendered(ts, true) : false;
       }
       // Skærmopdateringer siden sidste rAF (et tabt billede tæller med, så takten ikke glider).
       this.phase += Math.max(1, Math.round((dt * this.refreshHz) / 1000));
@@ -153,5 +165,5 @@
     }
   }
 
-  return { FramePacer, FrameStats, divisorFor, estimateRefresh, MAX_FPS };
+  return { FramePacer, FrameStats, divisorFor, estimateRefresh, TARGET_FPS };
 });

@@ -14,6 +14,8 @@
     'butterchurnPresetsNonMinimal',
     // De bedste fra Cream of the Crop, udvalgt af preset-testen (scripts/build-preset-pack.js).
     'gridPresetsCreamOfTheCrop',
+    // MilkDrops egen pakke fra Winamp (Winamp-klassikerne, samme script).
+    'gridPresetsWinampClassics',
   ];
   // Højeste renderbredde i skærmpixels. 3840 er en 4K-skærm i fuld skærm, så den tegnes 1:1 (loftet var 2560 og blev
   // strakt 1,5 gange på 4K). Bredere (5K, 8K, et vindue over flere skærme) koster mange gange så meget GPU uden synlig
@@ -215,14 +217,23 @@
       this.presets = collectPresets();
       this.names = Object.keys(this.presets).sort((a, b) => a.localeCompare(b, 'en'));
       this.allNames = this.names.slice(); // også de skjulte (derezzede), til preset-listen
+      // Jurassic Grid (kommandoen "dino"): dinosaur-presets er en egen liste uden for udvalget. I dino-tilstand kommer
+      // cirka hvert tiende automatiske skift fra den. De kan altid indlæses (historik, preset-listen).
+      const dino = unwrap(window.gridPresetsDino);
+      this.dinoNames = dino && typeof dino.getPresets === 'function' && !window.gridReviewPresets ? Object.keys(dino.getPresets()) : [];
+      if (this.dinoNames.length) Object.assign(this.presets, dino.getPresets());
+      this.dinoMode = false;
+      this.dinoCountdown = 0;
       this.failed = new Set();
       this.history = [];
       this.historyIndex = -1;
       this.current = null;
       this.frames = 0;
       this.running = false;
-      // Billedtakten: højst ca. 60 billeder i sekundet (src/shared/frame-pacer.js), og målinger til selvtesten.
-      this.pacer = new pacing.FramePacer();
+      // Billedtakten (src/shared/frame-pacer.js): 30 billeder i sekundet, til setMaxFps siger andet, og målinger til
+      // selvtesten.
+      this.maxFps = 30;
+      this.pacer = new pacing.FramePacer({ targetFps: this.maxFps });
       this.renderStats = new pacing.FrameStats(); // CPU-tid pr. tegnet billede
       this.awakeMs = 0; // tid, visualizeren har tegnet (den sover uden musik)
       this.startedAt = null;
@@ -245,8 +256,7 @@
       this.lumaMethod = 'gpu-readback';
 
       this.installTransitions();
-      this.punchK = 1; // slået til med setPunch (indstillingen "Punch")
-      this.installPunch();
+      this.installReactivity();
 
       const extraImages = unwrap(window.butterchurnExtraImages);
       if (extraImages && typeof extraImages.getImages === 'function') {
@@ -342,9 +352,46 @@
     }
 
     /**
+     * Indstillingen Speed: ca. så mange billeder i sekundet (0 = skærmens egen takt). MilkDrop-presets flytter billedet
+     * et fast stykke pr. billede, så på en 120-144 Hz-skærm kørte alt 2-2,5 gange hurtigere end i Winamp (Peter
+     * 05-10-2026: "for kaotisk/for hurtigt" til en fest). 30 er det gamle Winamp-udtryk. FramePacer tegner på hver
+     * n-te skærmopdatering, så takten er jævn: 144 Hz giver 28,8 ved 30 og 72 ved 60 (src/shared/frame-pacer.js).
+     */
+    setMaxFps(fps) {
+      this.maxFps = fps > 0 ? fps : 0;
+      this.pacer.setTarget(this.maxFps);
+    }
+
+    /**
+     * Indstillingen "React to the music": hvor meget presets reagerer på lyden. Butterchurn giver dem bass, mid og
+     * treb som forholdet til et langt gennemsnit (1 = normalt), som MilkDrop. Udsvinget omkring 1 ganges med `amount`
+     * (src/shared/punch.js): 0,5 giver halvt så store hop, 1 er som i MilkDrop, og over 1 (højst PUNCH_K, 1,3) slår
+     * presets hårdere på slagene.
+     */
+    setReactivity(amount) {
+      const k = Number(amount);
+      this.reactivity = Number.isFinite(k) ? Math.max(0, Math.min(window.VisampPunch.PUNCH_K, k)) : 1;
+    }
+
+    /**
+     * Lægger src/shared/punch.js om `renderer.audioLevels`, som render() og loadPreset() læser (bass, mid, treb og
+     * _att). Faktoren er `reactivity` og spørges ved hver læsning, så indstillingen virker med det samme.
+     */
+    installReactivity() {
+      this.reactivity = 1;
+      const renderer = this.viz && this.viz.renderer;
+      if (!renderer || !renderer.audioLevels) {
+        console.warn('Reactivity: Butterchurn has no renderer.audioLevels; the setting has no effect.');
+        return;
+      }
+      renderer.audioLevels = window.VisampPunch.wrapAudioLevels(renderer.audioLevels, () => this.reactivity);
+      this.reactivityInstalled = true; // selvtesten melder, om krogen sidder
+    }
+
+    /**
      * Render-løkken: requestAnimationFrame kommer med skærmens opdateringsrate, men Butterchurn tegner kun, når
-     * FramePacer siger til (højst ca. 60 gange i sekundet), fordi presets bevæger sig pr. billede. Musikmotoren og
-     * Tron-laget har deres egne løkker og påvirkes ikke.
+     * FramePacer siger til (se setMaxFps), fordi presets bevæger sig pr. billede. Musikmotoren og Tron-laget har
+     * deres egne løkker og påvirkes ikke.
      */
     start() {
       if (this.running) return;
@@ -353,13 +400,13 @@
       this.pacer.resume();
       const loop = (ts) => {
         if (!this.running) return;
+        this.raf = requestAnimationFrame(loop);
         try {
           if (this.lumaProbe) this.pollLuma();
           if (this.pacer.tick(ts)) this.renderFrame(ts);
         } catch (err) {
           console.error('Render error:', err);
         }
-        this.raf = requestAnimationFrame(loop);
       };
       this.raf = requestAnimationFrame(loop);
     }
@@ -369,8 +416,8 @@
       this.viz.render();
       this.frames += 1;
       // Billedets lysstyrke til blink-vagten (src/shared/flash-guard.js) med ca. lumaRate målinger i sekundet, efter
-      // tid, så vagtens tærskler gælder ved enhver billedrate: ved 60 fps hvert andet billede (30/s), ved 72 fps 36/s,
-      // ved 55 fps 27,5/s. Grænsen er 3/4 af intervallet, så rAF-rystelser ikke springer et ekstra billede over.
+      // tid, så vagtens tærskler gælder ved enhver billedrate: ved 30 fps hvert billede, ved 60 fps hvert andet (30/s), ved 72
+      // fps 36/s, ved 55 fps 27,5/s. Grænsen er 3/4 af intervallet, så rAF-rystelser ikke springer et ekstra billede over.
       if (this.onLuma && ts - this.lastLumaAt >= 750 / this.lumaRate) {
         this.lastLumaAt = ts;
         this.sampleLuma();
@@ -505,25 +552,6 @@
       this.transitionsInstalled = true; // selvtesten tjekker, at krogene sidder i den rigtige Butterchurn
     }
 
-    /**
-     * Punch (src/shared/punch.js): Butterchurns lydniveauer (bass, mid, treb og _att) får mere kontrast omkring 1,0,
-     * så presets reagerer tydeligere på slagene. Lægges om `renderer.audioLevels`, som render() og loadPreset() læser.
-     */
-    installPunch() {
-      const renderer = this.viz && this.viz.renderer;
-      if (!renderer || !renderer.audioLevels) {
-        console.warn('Punch: Butterchurn has no renderer.audioLevels; punch is not installed.');
-        return;
-      }
-      renderer.audioLevels = window.VisampPunch.wrapAudioLevels(renderer.audioLevels, () => this.punchK);
-      this.punchInstalled = true; // selvtesten melder, om krogen sidder
-    }
-
-    /** Punch til eller fra (fra = Butterchurns egne niveauer, k = 1). */
-    setPunch(on) {
-      this.punchK = on ? window.VisampPunch.PUNCH_K : 1;
-    }
-
     /** Overgangens forløb (0-1) fra Butterchurns jævne forløb. Over 1 er overgangen slut og røres ikke. */
     shapeBlend(p) {
       const beats = this.activeTransition && this.activeTransition.beats;
@@ -541,10 +569,26 @@
       this.names = this.allNames.filter((n) => n === name || this.names.includes(n));
     }
 
-    /** Udvalget er alle presets undtagen `hidden` (erstatter tidligere hide/unhide). */
+    /** Udvalget er alle presets undtagen `hidden` (erstatter tidligere hide/unhide), og kun `only`, hvis sat. */
     setHidden(hidden) {
-      const gone = new Set(hidden || []);
-      this.names = this.allNames.filter((n) => !gone.has(n));
+      this.hiddenSet = new Set(hidden || []);
+      this.applyPool();
+    }
+
+    /**
+     * Kun disse presets (navne, store og små bogstaver er ligegyldige), fx "Classic Winamp mode" med MilkDrops egen
+     * pakke; null = alle. Findes ingen af dem, bruges alle, så der altid er noget at vise.
+     */
+    setOnly(names) {
+      this.only = names ? new Set([...names].map((n) => String(n).toLowerCase())) : null;
+      this.applyPool();
+    }
+
+    applyPool() {
+      const gone = this.hiddenSet || new Set();
+      const visible = this.allNames.filter((n) => !gone.has(n));
+      const only = this.only ? visible.filter((n) => this.only.has(n.toLowerCase())) : visible;
+      this.names = only.length ? only : visible;
     }
 
     /** Fjerner presets fra udvalget (brugerens D, "derez"). Det viste preset bliver stående, til der skiftes. */
@@ -639,11 +683,34 @@
      * Næste preset. Er man gået tilbage i historikken, går "næste" først frem igen, som i MilkDrop.
      * `pick` kan vælge et preset ud fra musikken (se pickSmart); ellers tilfældigt eller i rækkefølge.
      */
+    /** Dino-tilstand (temaet Jurassic): cirka hvert tiende skift bliver en dinosaur. Første gang med det samme. */
+    setDinoMode(on) {
+      const next = Boolean(on) && this.dinoNames.length > 0;
+      if (next && !this.dinoMode) this.dinoCountdown = 0;
+      this.dinoMode = next;
+    }
+
+    /** Et dinosaur-preset, der ikke er vist for nylig; null uden for dino-tilstand eller før tælleren er løbet ud. */
+    dinoName() {
+      if (!this.dinoMode) return null;
+      if (this.dinoCountdown > 0) {
+        this.dinoCountdown -= 1;
+        return null;
+      }
+      this.dinoCountdown = 7 + Math.floor(Math.random() * 6); // 8-13 skift til næste
+      const recent = new Set(this.history.slice(-Math.floor(this.dinoNames.length / 2)));
+      let pool = this.dinoNames.filter((n) => !recent.has(n) && !this.failed.has(n));
+      if (!pool.length) pool = this.dinoNames.filter((n) => n !== this.current && !this.failed.has(n));
+      return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+    }
+
     next({ random = true, blendSeconds = 2.7, pick = null } = {}) {
       if (this.historyIndex < this.history.length - 1) {
         this.historyIndex += 1;
         if (this.load(this.history[this.historyIndex], blendSeconds, { pushHistory: false })) return true;
       }
+      const dino = this.dinoName();
+      if (dino && this.load(dino, blendSeconds)) return true;
       if (random && pick) {
         const name = pick();
         if (name && this.load(name, blendSeconds)) return true;

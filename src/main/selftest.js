@@ -85,8 +85,8 @@ async function savePng(win, file) {
  * dialogerne, introens start, fuld skærm, Clu-temaet og at Init kan høres. Den fulde (--selftest-full,
  * ca. 90 s) venter også introens faser, Game Grid-vinderen og alle påskeæg igennem i realtid.
  */
-const QUICK_VIEWS = ['settings', 'presets', 'help', 'terminal', 'guide', 'welcome', 'intro', 'fullscreen', 'drew-audio', 'clu'];
-const FULL_VIEWS = ['settings', 'presets', 'help', 'terminal', 'guide', 'welcome', 'intro', 'intro-battle', 'intro-duel', 'intro-text', 'intro-classic', 'battle-win', 'tron-overlay', 'battle-epic', 'fullscreen', 'egg-users', 'egg-greetings', 'egg-encom', 'egg-zen', 'egg-rinzler', 'egg-spaces', 'egg-jazz', 'egg-clu', 'drew', 'drew-pound', 'drew-audio', 'terminal-return', 'clu'];
+const QUICK_VIEWS = ['settings', 'presets', 'help', 'docked-stack', 'terminal', 'guide', 'welcome', 'intro', 'fullscreen', 'drew-audio', 'clu'];
+const FULL_VIEWS = ['settings', 'presets', 'help', 'docked-stack', 'terminal', 'guide', 'welcome', 'intro', 'intro-battle', 'intro-duel', 'intro-text', 'intro-classic', 'battle-win', 'tron-overlay', 'battle-epic', 'fullscreen', 'egg-users', 'egg-greetings', 'egg-encom', 'egg-zen', 'egg-rinzler', 'egg-spaces', 'egg-jazz', 'egg-clu', 'drew', 'drew-pound', 'drew-audio', 'terminal-return', 'clu'];
 
 async function runSelftest({ win, ipcMain, outDir, full = false }) {
   const startedAt = Date.now();
@@ -143,7 +143,7 @@ async function runSelftest({ win, ipcMain, outDir, full = false }) {
   if (audioLine) {
     try {
       const state = JSON.parse(audioLine.slice(audioLine.indexOf('{')));
-      music = { ok: !state.paused && state.volume > (QUIET ? 0.003 : 0.1) && state.currentTime > 2 && state.error === null, ...state };
+      music = { ok: !state.paused && state.volume > (QUIET ? 0.0005 : 0.05) /* Init er trimmet til 0,2 (02-10-2026) */ && state.currentTime > 2 && state.error === null, ...state };
     } catch (err) {
       music = { ok: false, detail: String(err) };
     }

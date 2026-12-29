@@ -25,11 +25,36 @@ function fpsAfterWarmup(rendered, t0 = 0) {
   return (late.length - 1) / ((late[late.length - 1] - late[0]) / 1000);
 }
 
-test('deleren giver højst 72 fps og så tæt på 60 som muligt', () => {
-  const cases = { 50: 1, 59.94: 1, 60: 1, 72: 1, 75: 1, 90: 2, 100: 2, 120: 2, 144: 2, 165: 3, 240: 4, 360: 5 };
+test('deleren kommer så tæt på 60 som skærmen tillader', () => {
+  const cases = { 50: 1, 59.94: 1, 60: 1, 72: 1, 75: 1, 90: 2, 100: 2, 120: 2, 144: 2, 165: 3, 240: 4, 360: 6 };
   for (const [hz, n] of Object.entries(cases)) assert.equal(divisorFor(Number(hz)), n, `${hz} Hz`);
   assert.equal(divisorFor(144.6), 2, 'rystende tidsstempler på 144 Hz');
   assert.equal(divisorFor(null), 1);
+});
+
+test('mål 30 (indstillingen Speed): 60 Hz hvert andet billede, 144 Hz hvert femte; mål 0 er hver opdatering', () => {
+  const cases = { 50: 2, 60: 2, 75: 3, 100: 3, 120: 4, 144: 5, 165: 6, 240: 8 };
+  for (const [hz, n] of Object.entries(cases)) assert.equal(divisorFor(Number(hz), 30), n, `${hz} Hz`);
+  for (const hz of [60, 144, 240]) assert.equal(divisorFor(hz, 0), 1, `${hz} Hz uden mål`);
+  for (const [hz, want] of [[60, 30], [120, 30], [144, 28.8], [240, 30]]) {
+    const fps = fpsAfterWarmup(run(new FramePacer({ targetFps: 30 }), hz, 6, { jitter: 0.6 }));
+    assert.ok(Math.abs(fps - want) < 1, `${hz} Hz: ${fps.toFixed(1)} fps`);
+  }
+  const free = fpsAfterWarmup(run(new FramePacer({ targetFps: 0 }), 144, 6));
+  assert.ok(Math.abs(free - 144) < 1, `uden mål: ${free.toFixed(1)} fps`);
+});
+
+test('et nyt mål gælder med det samme, også før opdateringsraten er kendt', () => {
+  const pacer = new FramePacer({ targetFps: 30 });
+  run(pacer, 144, 3);
+  assert.equal(pacer.divisor, 5);
+  pacer.setTarget(60);
+  assert.equal(pacer.divisor, 2);
+  pacer.setTarget(0);
+  assert.equal(pacer.divisor, 1);
+  // Det første sekund kendes skærmen ikke: tidsgrænsen holder 144 Hz på ca. 36 billeder ved mål 30.
+  const first = run(new FramePacer({ targetFps: 30 }), 144, 1).length;
+  assert.ok(first >= 28 && first <= 37, `${first} billeder det første sekund`);
 });
 
 test('opdateringsraten estimeres, også når hvert femte billede tabes', () => {

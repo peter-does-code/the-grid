@@ -80,13 +80,14 @@ Billedet vågner efter 0,15 s lyd. Har det sovet i mindst 3 s (`newSongAfterSile
 |---|---|---|
 | Drop | Hårdt klip med det samme | Mindst 0,5 s siden sidste hårde klip (et skift i opbygningen lige før spærrer ikke) |
 | Opbygning | Efter 2 takter et skift hver takt, fra takt 4 hver halve takt, med korte overgange (et halvt slag) | Kræver fundet tempo, takt-synkronisering og hårde klip slået til |
-| Stort slag i en intens del | Hårdt klip, som MilkDrops "hard cuts" | Højst hvert 25. s, med tilfældighed |
+| Stort slag i en intens del | Hårdt klip, som MilkDrops "hard cuts" | Højst hvert 45. s, med 15 % sandsynlighed (25 s og 35 % før 05-10-2026), og mindst 3/4 af den indstillede tid siden sidste skift (mindst 12 s) |
 | Nyt nummer i Spotify | Blødt skift på næste taktstart | Mindst 2 s siden sidste skift |
-| Ny del af sangen | Blødt skift på næste taktstart | Mindst 8 s siden sidste skift |
-| Tiden er gået | Blødt skift på næste taktstart | Indstillet tid ±15 %, mindst 6 s |
+| Ny del af sangen | Blødt skift på næste taktstart | Mindst halvdelen af den indstillede tid siden sidste skift (mindst 8 s) |
+| Tiden er gået | Blødt skift på næste taktstart | Indstillet tid ±15 % (standard 40 s), mindst 6 s |
 
 - Bløde skift varer altid hele takter (højst 8 s), så de både begynder og slutter på en taktstart. Det tal af takter vælges, der kommer tættest på den indstillede overgangstid.
 - Uden fundet tempo skiftes der med det samme.
+- Standardtiden var 20 s indtil 05-10-2026, hvor Peter syntes, det skiftede for meget. Nye dele kunne så skifte hvert 8. s. Nu er den 40 s, og nye dele og accenter venter i forhold til den. Brugere med den gamle standard på 20 s flyttes én gang til 40 s (`cycleRaised` i `store.js`); en anden valgt tid bliver stående.
 - Mens der er stille, står tælleren stille, og der skiftes ikke.
 
 ## Hvilket preset
@@ -99,9 +100,9 @@ Hvert preset har to slags profil:
 
 Ved et automatisk skift scores presets ud fra hvorfor der skiftes og hvad der vises nu (`selectionContext(reason, current)` og `scorePreset`):
 
-- **Intensitet:** sangens energi giver en ønsket intensitet: 0,25 i rolige dele, 0,55 normalt og 0,8 i høje dele. Under en opbygning er den 0,88 og på et drop 0,95. Vægten er 1,6 for at ramme den.
+- **Intensitet:** sangens energi giver en ønsket intensitet: 0,2 i rolige dele, 0,45 normalt og 0,65 i høje dele. Under en opbygning er den 0,75 og på et drop 0,85. Indtil 05-10-2026 var det 0,25/0,55/0,8/0,88/0,95; Peter og hans gæster syntes, det var for kaotisk til en fest. Vægten er 1,6 for at ramme den.
 - **Bånd:** fordelingen skal passe til de bånd, der fylder mere end normalt lige nu (vægt 1,0).
-- **Takt:** med et tempo får presets, der følger slaget, op til 0,5 ekstra.
+- **Takt:** med et tempo får presets, der følger slaget, op til 0,25 ekstra (0,5 før 05-10-2026).
 - **Overgang:** et blødt skift går helst til en lignende lysstyrke (op til 0,6), så skiftet ikke blænder eller mørklægger. Et drop belønner kontrast i intensitet (op til 0,8).
 - **Tilfældighed:** 0,6.
 
@@ -116,11 +117,40 @@ Simuleret 02-10-2026 med de 1.054 målte presets (`favoritter` = antal tilfældi
 | | Forskellige pr. 1.000 skift (0 / 20 / 50 favoritter) | Favoritandel (20 / 50) | Intensitet roligt / normalt / højt (mål 0,25 / 0,55 / 0,8) |
 |---|---|---|---|
 | Før (top 12, 0,25, ingen loft) | 420-453 / 357-371 / 208-246 | 34 % / 71 % | 0,31 / 0,55 / 0,79 |
-| Nu | 494-549 / 511-542 / 526-554 | 18 % / 19 % | 0,35 / 0,54 / 0,73 |
+| 02-10-2026 | 494-549 / 511-542 / 526-554 | 18 % / 19 % | 0,35 / 0,54 / 0,73 |
+| Roligere mål (05-10-2026, mål 0,2 / 0,45 / 0,65) | 195-199 pr. 200 | 18 % / 20 % | 0,31 / 0,46 / 0,61 |
 
 Pr. 200 skift er det 176-200 forskellige. Prisen er, at høje dele rammer lidt mindre intenst (0,73 mod 0,79), fordi hvert femte skift er tilfældigt.
 
 Det sker kun ved tilfældig rækkefølge med "Vælg presets, der reagerer på den del af musikken, der fylder mest" slået til.
+
+## Sanghukommelse
+
+The Grid husker, hvad musikmotoren har hørt i hver sang, til næste gang den spilles (Peter 05-10-2026). Kun med Spotify: nummerets id og positionen i nummeret kommer fra afspillerstatussen.
+
+- **Optagelse** (`SongRecorder` i `src/shared/song-memory.js`, kaldt fra `songMemoryFrame` i `app.js`): tempo, nye dele, opbygninger og drops efter positionen i sangen, og lydstyrken pr. 4 s. Kun en afspilning, der begyndte i de første 10 s, varede mindst 45 s og nåede halvvejs, tæller, så "intet drop før 1:00" er en oplysning.
+- **Fletning** (`mergeSong`): et fund tæt på et kendt (drop ±1,5 s, del og opbygning ±3 s) flytter det lidt og tælles; ellers er det nyt. Et fund regnes for kendt, når det er hørt i mindst halvdelen af de gange, sangen blev hørt så langt (`knownEvents`). Tempoet gennemsnittes, når det ligger inden for 4 %; et enkelt afvigende bud (fx dobbelt tempo) tager ikke over.
+- **Brug næste gang:**
+  - Tempoet sættes fra første sekund (`setKnownTempo`): det bruges som sangens tempo og vinder over en kandidat, når det har mindst halvdelen af dens styrke. Det fjerner oktav- og 3:2-fejl i starten; selve låsningen tager stadig et par sekunder, fordi slagene skal høres.
+  - Kendte drops og nye dele fyres, når positionen når dem. Hørte drops inden for ±2 s og dele inden for ±6 s af et kendt fjernes, så de ikke kommer to gange, og et falsk drop, der ikke kom igen, glemmes. Kun hørte fund noteres, ikke de planlagte, så hukommelsen ikke bekræfter sig selv.
+- **Mærker** (`songTags`): genrer fra Spotify (`GET /artists/{id}`, én kunstner ad gangen, højst 3 pr. nummer, gemt pr. kunstner; batch-opslaget er fjernet i 2026) plus det, motoren hørte: `slow`/`mid-tempo`/`fast`, `dynamic` (mindst 15 dB mellem stille og høje dele), og `drops`/`build-ups`, når det samme er hørt mindst to gange. T viser dem efter titlen. Spotify svarede med tomme genrer for både Sleep Token og Radiohead (05-10-2026), så i praksis kommer mærkerne fra motoren. `quiet` blev fjernet: lydstyrken måles før det automatiske niveau og afhænger af pc'ens volumen.
+- **Også med vinduet minimeret** (05-10-2026): Chromium stopper `requestAnimationFrame`, så musikmotoren kører da på en timer (ca. 30 gange i sekundet, `scheduleMusicLoop`), og afspillerstatussen hentes stadig. Før blev numre, der spillede, mens vinduet var minimeret, ikke gemt. Det nummer, der spiller ved lukning, gemmes også (`beforeunload`).
+- **Lagring** (`src/main/song-store.js`): `%APPDATA%\The Grid\song-memory.json`, højst 5.000 sange (de senest spillede), skrives 2 s efter en ændring og ved lukning. Kun målinger og tidspunkter.
+- **Næste trin** (ikke bygget): planlæg presets for hele sangen (roligt til intro, det stærkeste til det største drop), brug mærkerne i valget, og genkend sange uden Spotify med et lydfingeraftryk.
+
+## Uden Spotify
+
+Musikmotoren hører kun lyden, så The Grid virker uden Spotify (guiden: "Just visualize what's playing", Peter 05-10-2026). Uden login er `setAudioOnly(true)`:
+
+- Tærsklen for stilhed er -54 dB (`silenceDbAudioOnly`) i stedet for -48: stille musik må ikke slukke billedet, men Peters baggrundslyd (-55 til -63 dB) må stadig ikke vække det.
+- **Nyt nummer** findes ud fra pausen mellem numrene: mindst 0,8 s under tærsklen (`trackGapSec`) efter mindst 30 s musik (`trackMinSongSec`), eller musik efter en stilhed på mindst 3 s. Motoren glemmer så sangen (tempo, niveau), og instruktøren skifter preset, som når Spotify melder et nyt nummer. Numre uden pause (DJ-mix, crossfade) opdages ikke; der skiftes så kun ved nye dele og drops.
+
+## Tempo og reaktion
+
+To indstillinger under Settings → Visualizer (Peter 05-10-2026: "for kaotisk/for hurtigt", meget af Winamps charme var væk):
+
+- **Speed** (`maxFps`, standard 30 fra 05-10-2026, før 60): ca. så mange billeder i sekundet (`setMaxFps` i `visualizer.js`). Der tegnes på hver n-te skærmopdatering, så takten er jævn: 144 Hz giver 28,8 ved 30 og 72 ved 60 (`src/shared/frame-pacer.js`, se Rendering i `docs/architecture.md`). Et MilkDrop-preset flytter billedet et fast stykke pr. billede (zoom, rotation, fade), og Butterchurn tegnede, så hurtigt skærmen kunne. På en 120-144 Hz-skærm eller et tv kørte alt derfor 2-2,5 gange for hurtigt. 30 er det gamle Winamp-udtryk; "Screen rate" er som før.
+- **React to the music** (`reactivity`, standard 70 %): Butterchurn giver presets `bass`, `mid` og `treb` som forholdet til et langt gennemsnit (1 = normalt), som MilkDrop. Udsvinget omkring 1 ganges med indstillingen (`setReactivity`, `src/shared/punch.js`), så 50 % giver halvt så store hop. Den går til 130 %: over 100 slår presets hårdere på slagene end i MilkDrop. Den automatiske lydstyrke betyder derimod næsten intet for presets, netop fordi de måles mod deres eget gennemsnit. Review-tilstanden bruger altid 100 %.
 
 ## Overgange
 

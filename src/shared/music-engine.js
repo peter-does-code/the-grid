@@ -164,6 +164,14 @@
     silenceDbPaused: -42, // Spotify er sat på pause eller spiller et andet sted
     sleepAfterSec: 2.0, // pauser i selve musikken må ikke slukke billedet
     sleepAfterPausedSec: 0.5, // når Spotify melder pause, slukkes hurtigt
+    // Spiller Spotify på denne pc, er en stille passage en del af sangen (Sleep Token - Crimson King, 05-10-2026):
+    // "End of line" først efter så lang stilhed. En rigtig pause melder Spotify selv.
+    sleepAfterPlayingSec: 20,
+    // Uden Spotify ("Just visualize", setAudioOnly): lidt lavere tærskel, så stille musik ikke tæller som stilhed,
+    // men stadig over Peters baggrundslyd (-55 til -63 dB). Og et nyt nummer kendes på en kort pause.
+    silenceDbAudioOnly: -54,
+    trackGapSec: 0.8, // så lang en pause (under tærsklen) mellem to numre ...
+    trackMinSongSec: 30, // ... efter mindst så meget af det forrige
     wakeAfterSec: 0.15,
     newSongAfterSilenceSec: 3, // så lang stilhed før en opvågning tæller som en ny sang
     // Tempoet overlever korte huller, så takt-synkrone skift er der med det samme, når musikken kommer igen.
@@ -240,6 +248,7 @@
       this.lastKickOnset = 0;
       this.silent = true; // indtil der kommer lyd
       this.playbackHint = null; // true/false når Spotify har meldt, om der spilles på denne pc
+      this.audioOnly = Boolean(this.o.audioOnly); // se setAudioOnly
       this.quietSince = null;
       this.loudSince = null;
       this.silentStartedAt = 0;
@@ -302,8 +311,17 @@
       this.tempoFreeUntil = -Infinity; // se tempoFreeSec
     }
 
+    /**
+     * Sangens tempo fra sanghukommelsen (src/shared/song-memory.js), når sangen er spillet før: bruges som sangens
+     * tempo fra første sekund, så oktav- og 3:2-fejl i starten undgås. Glemmes ved næste sang.
+     */
+    setKnownTempo(bpm) {
+      this.knownBpm = bpm > 30 && bpm < 300 ? bpm : null;
+    }
+
     /** Sangens tempo som periode i pladser (null, indtil der er hørt nok). */
     songLag() {
+      if (this.knownBpm) return (60 * this.o.gridRate) / this.knownBpm;
       if (!this.songAcc || this.songAccSec < this.o.songTempoMinSec) return null;
       const acc = this.songAcc;
       let best = -1;
@@ -328,6 +346,9 @@
 
     /** Kaldes, når Spotify melder et nyt nummer. */
     notifyTrackChange(t) {
+      // Det kendte tempo (sanghukommelsen) glemmes kun ved et rigtigt nummerskift, ikke når musikken vågner efter
+      // en pause, hvor resetSong også kaldes (Peter satte Sleep Token på pause 05-10-2026).
+      this.knownBpm = null;
       this.resetTempo();
       this.resetSong(t);
     }
@@ -337,10 +358,15 @@
       this.playbackHint = playing === true ? true : playing === false ? false : null;
     }
 
+    /** Uden Spotify: alt lyd på pc'en visualiseres, og nye numre findes ud fra pauserne mellem dem. */
+    setAudioOnly(on) {
+      this.audioOnly = Boolean(on);
+    }
+
     silenceThreshold() {
       if (this.playbackHint === true) return this.o.silenceDbPlaying;
       if (this.playbackHint === false) return this.o.silenceDbPaused;
-      return this.o.silenceDb;
+      return this.audioOnly ? this.o.silenceDbAudioOnly : this.o.silenceDb;
     }
 
     /**
@@ -428,7 +454,8 @@
       if (quiet) {
         this.loudSince = null;
         if (this.quietSince === null) this.quietSince = t;
-        const sleepAfter = this.playbackHint === false ? this.o.sleepAfterPausedSec : this.o.sleepAfterSec;
+        const sleepAfter =
+          this.playbackHint === false ? this.o.sleepAfterPausedSec : this.playbackHint === true ? this.o.sleepAfterPlayingSec : this.o.sleepAfterSec;
         if (!this.silent && t - this.quietSince >= sleepAfter) {
           this.silent = true;
           this.silentStartedAt = t;
@@ -443,6 +470,15 @@
           this.forgetTempo(t, this.silentStartedAt);
         }
       } else {
+        // Uden Spotify: en kort pause efter et stykke musik er typisk et nyt nummer (playlister, YouTube, DJ-pauser
+        // undtaget). Ved en længere pause gør "wake" det samme nedenfor.
+        if (this.audioOnly && this.quietSince !== null && !this.silent) {
+          const gap = t - this.quietSince;
+          if (gap >= this.o.trackGapSec && t - this.songStart >= this.o.trackMinSongSec) {
+            this.notifyTrackChange(t);
+            events.push({ type: 'track', t, gap });
+          }
+        }
         this.quietSince = null;
         if (this.loudSince === null) this.loudSince = t;
         if (this.silent && t - this.loudSince >= this.o.wakeAfterSec) {
@@ -458,6 +494,7 @@
           if (this.tempo.valid) this.phaseRelockAt = this.loudSince + this.o.phaseRelockSec;
           this.cachedState = null;
           events.push({ type: 'wake', t, newSong });
+          if (this.audioOnly && t - this.silentStartedAt >= 3) events.push({ type: 'track', t });
         }
       }
     }
@@ -644,7 +681,9 @@
         const distance = (lagSlots) => Math.abs(Math.log2((60 * R) / lagSlots / typicalBpm));
         // Er sangens tempo næsten lige så stærkt som vinderen, er det sangens tempo (uanset forhold).
         const song = songLag && Math.abs(scores[best].L - songLag) / songLag >= 0.04 ? this.localPeak(scores, songLag) : null;
-        const songWins = song && song.score >= this.o.songTempoTieShare * scores[best].score;
+        // Kendes sangen fra sanghukommelsen, skal dens tempo kun have halvdelen af vinderens styrke.
+        const tieShare = this.knownBpm ? 0.5 : this.o.songTempoTieShare;
+        const songWins = song && song.score >= tieShare * scores[best].score;
         if (songWins) {
           const k = scores.findIndex((s) => Math.abs(s.L - song.lag) < 1);
           if (k >= 0) best = k;
@@ -1197,9 +1236,11 @@
       const targetReactivity = s.energy === 'high' ? 0.85 : s.energy === 'low' ? 0.3 : 0.55;
       // Ønsket intensitet (0-1): roligt i stille dele, stærkere når det er højt, opbygningen kravler op mod
       // droppet, og droppet får det kraftigste.
-      let targetIntensity = s.energy === 'high' ? 0.8 : s.energy === 'low' ? 0.25 : 0.55;
-      if (s.building) targetIntensity = 0.88;
-      if (reason === 'drop') targetIntensity = 0.95;
+      // Lavere end før (0,25/0,55/0,8, opbygning 0,88, drop 0,95): Peter og hans gæster syntes, det var for kaotisk
+      // (05-10-2026). Også det høje skal kunne være roligt og flydende som i Winamp.
+      let targetIntensity = s.energy === 'high' ? 0.65 : s.energy === 'low' ? 0.2 : 0.45;
+      if (s.building) targetIntensity = 0.75;
+      if (reason === 'drop') targetIntensity = 0.85;
       return { dominance: s.dominance, energy: s.energy, targetReactivity, targetIntensity, tempoValid: s.tempoValid, reason, current };
     }
   }
@@ -1272,7 +1313,7 @@
     const intensity = presetIntensity(profile);
     let score = 1.0 * match + 1.6 * (1 - Math.abs(intensity - context.targetIntensity));
     // Med et tempo: presets, der følger slaget, er bedst.
-    if (context.tempoValid) score += 0.5 * st[2];
+    if (context.tempoValid) score += 0.25 * st[2]; // 0,5 før 05-10-2026: trak de hektiske frem
     // Overgangen: et blødt skift går til en lignende lysstyrke; et drop klipper til kontrast.
     const cur = context.current && context.current.stats;
     if (cur) {
@@ -1404,19 +1445,23 @@
         return this.buildChange(t, events, state, cfg);
       }
       this.buildSince = null;
+      // Nye dele og accenter må ikke skifte meget oftere end uret: mindst halvdelen af tiden mellem skift for en ny
+      // del og tre fjerdedele for en accent (Peter 05-10-2026: "det skifter for meget").
+      const sectionGap = Math.max(MIN_GAP.section, 0.5 * cfg.cycleSeconds);
+      const accentGap = Math.max(MIN_GAP.accent, 0.75 * cfg.cycleSeconds);
       for (const e of events) {
         if (
           e.type === 'accent' &&
           cfg.hardCuts &&
           state.energy === 'high' &&
-          since >= MIN_GAP.accent &&
-          t - this.lastHardCut >= 25 &&
-          this.random() < 0.35
+          since >= accentGap &&
+          t - this.lastHardCut >= 45 &&
+          this.random() < 0.15 // 25 s og 0,35 før 05-10-2026
         ) {
           return this.fire(t, 'accent', true, state, cfg);
         }
         if (e.type === 'track' && since >= MIN_GAP.track) this.request(t, 'track', 1.5, synced);
-        if (e.type === 'section' && cfg.sectionChanges && since >= MIN_GAP.section) this.request(t, 'section', 2.5, synced);
+        if (e.type === 'section' && cfg.sectionChanges && since >= sectionGap) this.request(t, 'section', 2.5, synced);
       }
       if (!this.pending && t >= this.dueAt && since >= MIN_GAP.timer) this.request(t, 'timer', 4, synced);
 

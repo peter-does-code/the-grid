@@ -15,6 +15,8 @@ test('punch spreder niveauerne omkring 1,0 og klemmer ved 0', () => {
   assert.equal(P.punchValue(0, 1.3), 0, 'aldrig negativ');
   assert.equal(P.punchValue(0.2, 1.3), 0);
   for (const v of [0, 0.4, 1, 2.7]) assert.ok(close(P.punchValue(v, 1), v), 'k = 1 er uændret');
+  // Under 1 er indstillingen "React to the music" skruet ned: udsvingene bliver mindre, gennemsnittet står.
+  assert.ok(close(P.punchValue(1.5, 0.7), 1.35) && close(P.punchValue(0.5, 0.7), 0.65) && close(P.punchValue(1, 0.7), 1));
   const levels = { bass: 2, bass_att: 1.2, mid: 1, mid_att: 0.9, treb: 0.5, treb_att: 1.1, other: 7 };
   const out = P.punchLevels(levels);
   assert.deepEqual(Object.keys(out), P.LEVEL_KEYS);

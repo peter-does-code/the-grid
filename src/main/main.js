@@ -92,6 +92,7 @@ const TITLEBAR_COLORS = {
   grid: { color: '#02070c', symbolColor: '#7fefff' },
   clu: { color: '#0c0602', symbolColor: '#ffb070' },
   classic: { color: '#1b1b27', symbolColor: '#c8cbe0' },
+  jurassic: { color: '#070a03', symbolColor: '#ffd36e' },
 };
 const THEMES = Object.keys(TITLEBAR_COLORS);
 
@@ -185,6 +186,18 @@ let UPDATED_FROM = null;
 /** Stemmekøen til Peter (src/main/votes.js); kun i den installerede app. */
 let voteQueue = null;
 
+let songStoreInstance = null;
+function songStore() {
+  if (!songStoreInstance) {
+    const { SongStore } = require('./song-store');
+    songStoreInstance = new SongStore({ dir: app.getPath('userData'), log: console });
+    // Det sidste nummer kommer fra vinduets beforeunload, altså efter before-quit; will-quit kommer efter det.
+    app.on('before-quit', () => songStoreInstance.save());
+    app.on('will-quit', () => songStoreInstance.save());
+  }
+  return songStoreInstance;
+}
+
 /** Brugerens anonyme stemme-id (oprettes første gang). */
 function votesId() {
   let id = store.getSettings().votesId;
@@ -266,15 +279,17 @@ function registerIpc() {
       const out = {};
       if ('autoCycle' in v) out.autoCycle = Boolean(v.autoCycle);
       if ('random' in v) out.random = Boolean(v.random);
-      if ('cycleSeconds' in v) out.cycleSeconds = clamp(v.cycleSeconds, 5, 600, 20);
+      if ('cycleSeconds' in v) out.cycleSeconds = clamp(v.cycleSeconds, 5, 600, 40);
       if ('blendSeconds' in v) out.blendSeconds = clamp(v.blendSeconds, 0, 10, 2.7);
+      if ([0, 30, 60].includes(Number(v.maxFps))) out.maxFps = Number(v.maxFps);
+      if ('reactivity' in v) out.reactivity = clamp(v.reactivity, 0.2, 1.3, 0.7);
       if ('lastPreset' in v) out.lastPreset = typeof v.lastPreset === 'string' ? v.lastPreset.slice(0, 300) : null;
       clean.visualizer = out;
     }
     if (patch.music && typeof patch.music === 'object') {
       const m = patch.music;
       const out = {};
-      for (const key of ['beatSync', 'sectionChanges', 'hardCuts', 'smartSelection', 'agc', 'punch']) {
+      for (const key of ['beatSync', 'sectionChanges', 'hardCuts', 'smartSelection', 'agc']) {
         if (key in m) out[key] = Boolean(m[key]);
       }
       if ('latencyMs' in m) out.latencyMs = Math.round(clamp(m.latencyMs, 0, 500, 0));
@@ -300,11 +315,18 @@ function registerIpc() {
       clean.hiddenPresets = patch.hiddenPresets.filter((n) => typeof n === 'string').map((n) => n.slice(0, 300)).slice(-2000);
     }
     if ('peterPicks' in patch) clean.peterPicks = Boolean(patch.peterPicks);
+    if ('classicMode' in patch) clean.classicMode = Boolean(patch.classicMode);
+    if ('followSpotify' in patch) clean.followSpotify = Boolean(patch.followSpotify);
     if (Array.isArray(patch.peterPickExceptions)) {
       clean.peterPickExceptions = patch.peterPickExceptions.filter((n) => typeof n === 'string').map((n) => n.slice(0, 300)).slice(-2000);
     }
     return publicSettings(store.updateSettings(clean));
   });
+
+  // Sanghukommelsen (src/main/song-store.js): hvad musikmotoren har lært om hver sang, og kunstnernes genrer.
+  handle('songs:get', (_event, id) => songStore().get(id));
+  handle('songs:put', (_event, id, entry) => songStore().put(id, entry));
+  handle('songs:genres', (_event, artistIds) => songStore().genres(artistIds, (id) => api.getArtist(id)));
 
   handle('spotify:status', () => spotifyStatus());
 

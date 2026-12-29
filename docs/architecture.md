@@ -35,7 +35,7 @@ flowchart LR
 | `src/shared/agc.js` | Det automatiske lydniveau foran Butterchurn: langsom trim pr. nummer, hurtig kun mod overstyring, måles forfra ved nummerskift (se `music_engine.md`). Bruges af `music.js` og af tests. |
 | `src/shared/frame-pacer.js` | Billedtakten for visualizeren (højst ca. 60 fps, se Rendering) og billedtider til selvtesten. |
 | `src/shared/band-drive.js` | Bånd-drevet til Tron-laget: hvert bånd normaliseret mod sit eget gennemsnit over 15 s og glattet med egen attack og release, onsets med hysterese, og intensitet og mætning efter sangens del. |
-| `src/shared/punch.js` | Punch: kontrast i Butterchurns lydniveauer, `v' = max(0, 1 + k·(v − 1))`, og wrapperen om `renderer.audioLevels`. |
+| `src/shared/punch.js` | Kontrasten i Butterchurns lydniveauer, `v' = max(0, 1 + k·(v − 1))`, hvor k er indstillingen "React to the music", og wrapperen om `renderer.audioLevels`. |
 
 Rendereren har ingen Node-adgang og laver ingen netværkskald. Alt Spotify-arbejde sker i hovedprocessen.
 
@@ -69,11 +69,23 @@ Rendereren har ingen Node-adgang og laver ingen netværkskald. Alt Spotify-arbej
 | `eggs.js` | Påskeæg: Tron-ord i link-feltet, Konami-koden og snydearket (`CHEAT_SHEET`), som Flynns terminal viser. Terminalen (`openTerminal`, `termRun` i `app.js`) åbnes med `whoami`. Se CLAUDE.md. |
 | `music.js` | Lydkæden foran visualizeren (forsinkelse, automatisk lydniveau, begrænser) og analysen til musikmotoren. Se `music_engine.md`. |
 | `musictest.js`, `probe.js` | `npm run musictest` (offline mod facit eller en lydfil) og lyddiagnosen `npm run diagnose -- --audio` |
-| `visualizer.js` | Butterchurn: 1.057 presets (395 fra butterchurn-presets og 662 fra Cream of the Crop, se docs/presets.md), historik, tilfældig eller fast rækkefølge, titelanimation, overgange, punch (se "Butterchurns lydniveauer"), renderstørrelse, billedtakt og lysstyrke til blink-vagten (se Rendering) |
+| `visualizer.js` | Butterchurn: ca. 1.637 presets (butterchurn-presets, Cream of the Crop og Winamp-klassikerne, se docs/presets.md), historik, tilfældig eller fast rækkefølge, titelanimation. Udvalget (`setHidden`, `setOnly` for Classic Winamp mode), valget (`pickSmart`, favoritter, loft), billeder i sekundet (`setMaxFps`, se Rendering), reaktion på lyden (`setReactivity`, se "Butterchurns lydniveauer"), overgange (`installTransitions`), renderstørrelse og lysstyrke til blink-vagten (se Rendering) |
 | `tron-overlay.js` | Tron-laget ("trongrid"): eget 2D-lærred over Butterchurn, tegnet additivt. Hændelser fra musikmotoren og løbende bånd-drev (se "Tron-laget") |
 | `spectrum.js` | Den lille Winamp-analysator på 76 x 16 pixels: spektrum, oscilloskop eller slukket, i temaets farver |
 | `playlist.js` | Playliste-listen: valg, afspilning, markering af det aktuelle nummer |
 | `index.html`, `styles.css` | Layout og tre temaer via `body[data-theme]`: `grid` (Tron, standard), `clu` (orange) og `classic` (Winamp). Faste tekster har `data-i18n`-attributter. |
+
+## Vinduerne i kolonnen
+
+Preset-listen (L), Settings, hjælpen (F1/?) og opsætningsguiden ligger i en kolonne i visualizerens højre side og dækker aldrig billedet (Peter 05-10-2026). Flynns terminal er undtaget og er stadig modal. Koden er `dockDialogs`, `wireDocking` og `dragSplit` i `app.js`:
+
+- Vinduerne har klassen `docked` og åbnes **ikke modalt**: `showModal` er erstattet med `show` for dem, så flere kan være åbne. Visualizeren gøres smallere med kolonnens bredde (`margin-right` på `#viz-wrap`), og `ResizeObserver` i `visualizer.js` tilpasser billedet.
+- Flere åbne vinduer deler kolonnens højde oven over hinanden som i en tiling-vindueshåndtering (Omarchy); ældst øverst (`dockOrder`).
+- **Bredde:** træk i venstre kant (`.dock-resize`), fælles for kolonnen, gemt i `localStorage` (`dockWidth`). **Højde:** træk i kanten mellem to vinduer (`.dock-split`); fordelingen gemmes som vægte (`dockWeights`).
+- **Esc** lukker det senest åbnede (`closeTopDocked`). Et klik på billedet lukker ikke længere noget.
+- Genvejene virker, mens vinduerne er åbne (fx L med Settings åben); kun terminalen og guiden spærrer. Har en knap eller liste i et vindue fokus, hører mellemrum, Enter og pilene til den.
+- Preset-listen er delt i "CLASSIC WINAMP" og "EXPANSIONS" med overskrifter, der bliver stående øverst (`isClassic`), og ruller til det viste preset, når den er åbnet og har fået sin højde.
+- Selvtestens visning `docked-stack` åbner tre vinduer på én gang, så tilingen kan ses på et skærmbillede.
 
 ## Lydens vej
 
@@ -96,15 +108,15 @@ Butterchurn tegner i `#viz` (`visualizer.js`), Tron-laget i sit eget 2D-canvas o
 - **Størrelse:** canvas og Butterchurns teksturer har præcis lige så mange pixels som elementet på skærmen (`pixelRatio` og `textureRatio` 1). `ResizeObserver` med `device-pixel-content-box` giver de præcise skærmpixels uden afrunding af CSS-størrelse × `devicePixelRatio` og melder også, når skaleringen skifter (Windows-skalering, vinduet flyttet til en anden skærm). Reserven er CSS-pixels × `devicePixelRatio` og `matchMedia` på `resolution`.
 - **Loft 3840 px bredde** (`MAX_RENDER_WIDTH`): en 4K-skærm i fuld skærm tegnes 1:1, bredere strækkes af browseren. Butterchurn tegner flere fulde pas pr. billede (warp, slør, comp, FXAA), så GPU-prisen vokser med pixelantallet. Supersampling (`textureRatio` over 1) bruges ikke: det koster 4 gange GPU og virker kun sammen med FXAA.
 - **Størrelsesskift samles:** det første skift sker med det samme, men under et træk (preset-listens kant, vinduets kant) først 100 ms efter det sidste (`RESIZE_DEBOUNCE_MS`). Hvert skift genopretter Butterchurns teksturer og oversætter udgangs-shaderen igen.
-- **Billedtakt højst ca. 60 fps** (`src/shared/frame-pacer.js`). Presets bevæger sig pr. billede: zoom, rotation, henfald og `bass_thresh` i preset-ligningerne er ikke korrigeret for billedraten, så uden loft løb de 2-2,4 gange for hurtigt på 120/144 Hz-skærme. Der tegnes på hver n-te skærmopdatering, hvor n er det mindste heltal, der giver højst 76 fps: 60 og 75 Hz hvert billede, 120 Hz hvert andet (60), 144 Hz hvert andet (72), 165 Hz hvert tredje (55). En fast deler giver en jævn takt. Opdateringsraten estimeres af `requestAnimationFrame`-tidsstemplerne efter første sekund og igen hvert 5. sekund. Musikmotoren og Tron-laget har egne løkker og kører med skærmens fulde rate.
+- **Billedtakt efter indstillingen Speed** (`visualizer.maxFps`: 30 som standard, 60 eller 0 for skærmens egen takt; `setMaxFps` og `src/shared/frame-pacer.js`). Presets bevæger sig pr. billede: zoom, rotation, henfald og `bass_thresh` i preset-ligningerne er ikke korrigeret for billedraten, så uden loft løb de 2-2,4 gange for hurtigt på 120/144 Hz-skærme. Der tegnes på hver n-te skærmopdatering, hvor n er den deler, der kommer tættest på målet. Mål 30: 60 Hz hvert andet billede (30), 120 Hz hvert fjerde (30), 144 Hz hvert femte (28,8). Mål 60: 60 og 75 Hz hvert billede, 120 Hz hvert andet (60), 144 Hz hvert andet (72), 165 Hz hvert tredje (55). En fast deler giver en jævn takt; en ren tidsgrænse skifter mellem to delere og hakker. Opdateringsraten estimeres af `requestAnimationFrame`-tidsstemplerne efter første sekund og igen hvert 5. sekund. Musikmotoren og Tron-laget har egne løkker og kører med skærmens fulde rate.
 - **Mesh og kantudjævning:** warp-gitteret er 64×48 (Butterchurns standard er 48×36), og `outputFXAA` udjævner 1-px-linjer i et ekstra pas.
 - **GPU:** WebGL2-konteksten oprettes med Butterchurns egne attributter plus `powerPreference: 'high-performance'` (den hurtige GPU på bærbare med to grafikkort), før Butterchurn beder om den og får den samme. Grafikkortets navn står i konsollen (`WebGL renderer:`) og i selvtestens rapport.
 - **Lysstyrke til blink-vagten:** ca. 30 målinger i sekundet efter tid (`SAMPLE_RATE` i `flash-guard.js`), ikke pr. billede, fordi vagtens tærskler er stemt efter 30 målinger i sekundet; ved færre ligner blink på slaget et stroboskop. Billedet skaleres ned til 48×27 på GPU'en (`blitFramebuffer`) og læses asynkront gennem en pixel-buffer med et hegn (`fenceSync`), så CPU'en ikke venter på GPU'en; svaret kommer 1-2 billeder senere. Før kopierede `drawImage` hele billedet til CPU'en hvert andet billede. Giver første aflæsning en WebGL-fejl, bruges `drawImage` igen (advarsel i konsollen, `lumaMethod: "canvas-copy"` i selvtesten).
 - **Tron-laget** måler sin størrelse på samme måde, men med højst 1,5 lærredspixel pr. CSS-pixel: bløde, glødende 2D-linjer vinder ikke på fulde 4K-pixels.
 - **Selvtestens mål** (`report.json`, `report.render`): `size` (canvas), `screenPixels` (elementet før loftet), `cssSize`, `devicePixelRatio`, `devicePixelBox`, `capped`, `mesh`, `fxaa`, `gpu`, `refreshHz`, `divisor`, `targetFps`, `fps` (over hele vinduet), `renderFps` (mens visualizeren var vågen), `frameTimeMs` (tid mellem tegnede billeder: `p50`, `p95`, `max`, `over20`), `rafIntervalMs`, `renderCpuMs` (CPU-tid i `render()`), `lumaMethod` og `lumaSamples`. Under `report.capture` står lydsporets `trackSettings` og `sampleRate`. Et billede over 20 ms er et hak ved 60 fps.
-## Butterchurns lydniveauer og punch
+## Butterchurns lydniveauer
 
-Butterchurn 2.6.7 regner som MilkDrop 2 `bass`, `mid`, `treb` og de glattede `_att` som forhold mod de seneste ca. 4 sekunder: 1,0 er "som det plejer". `visualizer.js` lægger efter `createVisualizer` en wrapper (`wrapAudioLevels` i `src/shared/punch.js`) om `viz.renderer.audioLevels`. `render()` kalder `updateAudioLevels(fps, frameNum)`, som wrapperen sender videre til Butterchurns eget objekt, og læser derefter de seks værdier; `loadPreset()` læser de samme seks. Wrapperen giver dem med punch, `v' = max(0, 1 + k·(v − 1))`, k = 1,3: slag over gennemsnittet bliver kraftigere, pauserne imellem lavere, og gennemsnittet flytter sig ikke. Indstillingen "Punch" (`music.punch`, standard til) sætter k; fra er k = 1, altså Butterchurns egne tal. Det rammer alle presets; blink-vagten måler stadig billedet og skifter væk fra presets, der blinker konstant. `test/punch.test.js` tjekker i den låste Butterchurn, at objektet kun læses de syv steder. Preset-testens målinger (`presettest.js`) er lavet uden punch.
+Butterchurn 2.6.7 regner som MilkDrop 2 `bass`, `mid`, `treb` og de glattede `_att` som forhold mod de seneste ca. 4 sekunder: 1,0 er "som det plejer". `visualizer.js` lægger efter `createVisualizer` en wrapper (`wrapAudioLevels` i `src/shared/punch.js`) om `viz.renderer.audioLevels`. `render()` kalder `updateAudioLevels(fps, frameNum)`, som wrapperen sender videre til Butterchurns eget objekt, og læser derefter de seks værdier; `loadPreset()` læser de samme seks. Wrapperen giver dem som `v' = max(0, 1 + k·(v − 1))`, og k er indstillingen "React to the music" (`visualizer.reactivity`, 20-130 %, standard 70 %; `setReactivity`): under 1 er udsvingene mindre end i MilkDrop (Peter 05-10-2026: "for kaotisk" til en fest), 1 er Butterchurns egne tal, og over 1 er punch: slag over gennemsnittet bliver kraftigere, pauserne imellem lavere. Gennemsnittet flytter sig ikke. Før 29-12-2026 var det to kroge i hver sin gren: en dæmper på `main` (getters på niveau-objektet) og en afbryder "Punch" (k = 1,3) på `mads`; nu er det én faktor og én krog. Det rammer alle presets; blink-vagten måler stadig billedet og skifter væk fra presets, der blinker konstant. `test/punch.test.js` tjekker i den låste Butterchurn, at objektet kun læses de syv steder. Preset-testens målinger (`presettest.js`) er lavet med k = 1, og review-vinduet viser også presets med k = 1.
 
 ## Tron-laget
 
@@ -131,7 +143,10 @@ Gennemsnittene står stille under stilhed og starter forfra ved et nyt nummer. L
   - Et enkelt nummer sendes i sit albums kontekst med `offset.uri`. Spotify-appen til Windows tømmer nemlig afspilleren ved en løs `uris`-kommando (verificeret 29-09-2026).
   - Uden aktiv enhed findes en afspiller, eller Spotify-appen startes, og der ventes op til 10 sekunder.
   - Bagefter spørger The Grid `GET /me/player` op til 4 sekunder for at se, at musikken faktisk spiller. Ellers åbnes nummeret med et `spotify:track:`-link, som appen altid afspiller.
-- **Status:** `GET /me/player` hvert 3. sekund, når vinduet er synligt. Uret regnes lokalt imellem kaldene. Nyt nummer starter MilkDrops titelanimation.
+- **Status:** `GET /me/player` hvert 3. sekund, også når vinduet er minimeret (fra 05-10-2026; ellers opdagede sanghukommelsen ikke nye numre). Uret regnes lokalt imellem kaldene. Nyt nummer starter MilkDrops titelanimation og sanghukommelsen (`startSong`).
+- **Følg Spotify** (`followSpotifyContext`, indstillingen "Show the playlist or album Spotify is playing", `followSpotify`, slået til): skifter Spotify til en anden playliste eller et andet album (`contextUri`), hentes den/det af sig selv. Kun ved et skift, så et link, brugeren selv har indsat, bliver stående. Kunstnere, "Liked Songs" og podcasts har ingen liste; Spotifys egne playlister kan ikke hentes (2026-reglerne) og prøves kun én gang.
+- **Uden Spotify:** appen virker uden login (guiden: "Just visualize what's playing"); se `music_engine.md`, "Uden Spotify".
+- **Genrer:** `GET /artists/{id}` (én ad gangen; batch er fjernet i 2026) til sanghukommelsens mærker. Spotify svarede med tomme genrer for de kunstnere, der er prøvet (05-10-2026).
 - **Kø:** for andres playlister vises `GET /me/player/queue` i stedet for nummerlisten.
 
 ## IPC-kanaler
@@ -162,7 +177,7 @@ Alle svar har formen `{ ok: true, data }` eller `{ ok: false, error: { code, mes
 
 - `npm run musictest` sender en syntetisk sang med kendt facit gennem den rigtige Web Audio-analyse i en OfflineAudioContext, uden lyd. Den tjekker tempo, slag, dele, drop og at skift lander på taktstart. Med `--file=` analyseres en rigtig lydfil.
 - `npm run diagnose -- --audio=30` lytter med på det, der spiller, og viser hvad musikmotoren hører.
-- `npm test` kører 178 unit-tests med Nodes indbyggede testrunner. De dækker:
+- `npm test` kører 192 unit-tests med Nodes indbyggede testrunner. De dækker:
   - linktolkning, PKCE (RFC 7636-vektoren) og hele login-flowet mod en rigtig loopback-server;
   - token-fornyelse, API-fejlkoder og 2026-formatet for playlister;
   - afspil-forespørgsler med kontekst, verifikation af afspilning og afspilningens fallbacks;
@@ -170,12 +185,12 @@ Alle svar har formen `{ ok: true, data }` eller `{ ok: false, error: { code, mes
   - det automatiske lydniveau: et højere omkvæd forbliver højere i Butterchurns øjne, et stille intro giver ikke overstyring, når bandet kommer, måling forfra og frysning i stilhed;
   - genkendelsen af denne pc i Spotifys enhedsliste (hostname og `COMPUTERNAME`);
   - Tron-lagets bånd-drev (normalisering, kuverternes tider, onsets, opbygning) og laget selv: rigtige kicks frem for den forudsagte takt, mellemtonen på lyscyklerne, glimt, og at blink-vagten ikke slår til på laget;
-  - punch-formlen, wrapperen om Butterchurns lydniveauer, og at den låste Butterchurn kun læser de seks niveauer;
+  - formlen for lydniveauerne (dæmpet under 1, punch over), wrapperen om Butterchurns lydniveauer, og at den låste Butterchurn kun læser de seks niveauer;
   - overvågningen af Windows' standard-lydenhed, PowerShell-scripts som filer og stien i den pakkede app;
   - den lange kamp: mange derez spredt over mindst 7 sekunder, alle bogstaver skrevet før finalen, vinderen skriver det sidste ord, under 22 sekunder, og at Game Grid altid kårer en vinder;
   - den anden introstils koreografi med seedet tilfældighed: mange derez, taberen rammer væggen efter afskæringen, GRID skrives til sidst, kun rette vinkler, varighed under 15 s, og påskeæggenes varianter;
   - at snydearket nævner alle påskeæg og Konami-koden;
-  - billedtakten (deleren for 60-240 Hz, estimat af opdateringsraten, tabte billeder, pauser), renderstørrelsen og loftet, samlingen af størrelsesskift, lysstyrke-aflæsningen mod et falsk WebGL2 (GL-tilstanden lægges tilbage) og at blink-vagtens tærskler kræver 30 målinger i sekundet;
+  - billedtakten (deleren for 50-360 Hz ved mål 30, 60 og uden mål, et nyt mål midt i det hele, estimat af opdateringsraten, tabte billeder, pauser), renderstørrelsen og loftet, samlingen af størrelsesskift, lysstyrke-aflæsningen mod et falsk WebGL2 (GL-tilstanden lægges tilbage) og at blink-vagtens tærskler kræver 30 målinger i sekundet;
   - at alle tekster er engelske og ikke tomme, at alle nøgler i `index.html`, `app.js` og hovedprocessens fejlkoder findes, og at lyscykel-skriften har alle bogstaver og kun rette vinkler.
 - `npm run diagnose -- --play` afspiller det sidst hentede link mod den rigtige Spotify-app med afspil-knappens kode og viser hver udveksling med Spotify.
 - `npm run selftest` starter appen i en separat datamappe og afspiller en 3 sekunders testlyd gennem Windows. Den måler, hvad visualizeren modtog, og tager skærmbilleder. Skærmbillederne omfatter dialogerne, guiden, introen (holdene rezzer ind, midt i kampen, duellen lige før sammenstødet, færdig tekst), fuld skærm og Clu-temaet. Resultatet skrives til `%TEMP%\the-grid-selftest` eller til `--selftest-out=<mappe>`, og exit-koden er 0, hvis lydfangst og rendering virker.

@@ -14,7 +14,10 @@
   const LCD_TICK_MS = 120;
   const MARQUEE_STEP_MS = 190;
   const CURSOR_HIDE_MS = 2000;
-  const GUIDE_PAGES = ['welcome', 'login', 'sound', 'playlist', 'done'];
+  const GUIDE_FULL = ['welcome', 'login', 'sound', 'playlist', 'done'];
+  // "Just visualize what's playing": uden Spotify, kun lydtjek (Peter 05-10-2026).
+  const GUIDE_AUDIO = ['welcome', 'sound', 'done'];
+  let GUIDE_PAGES = GUIDE_FULL;
 
   // Alle tekster kommer fra src/shared/i18n.js (altid engelsk).
   const t = I18N.t;
@@ -169,6 +172,7 @@
     document.body.dataset.theme = theme;
     if (mini) mini.setPalette(theme);
     if (tronOverlay) tronOverlay.setTheme(theme);
+    if (viz) viz.setDinoMode(theme === 'jurassic'); // Jurassic Grid: dinosaurer i cirka hvert tiende preset
     $('set-theme').value = theme;
   }
 
@@ -193,8 +197,10 @@
   function initVisualizer() {
     // Lysstyrken måles med blink-vagtens takt (30 i sekundet), som dens tærskler er stemt efter.
     viz = new window.Visamp.Visualizer($('viz'), { audioContext, onPresetChange, lumaRate: window.VisampFlashGuard.SAMPLE_RATE });
-    viz.setPunch(state.settings.music.punch);
+    viz.setDinoMode(currentTheme() === 'jurassic');
     viz.connect(music.output);
+    viz.setMaxFps(state.settings.visualizer.maxFps);
+    viz.setReactivity(REVIEW ? 1 : state.settings.visualizer.reactivity);
     const last = state.settings.visualizer.lastPreset;
     if (!(last && viz.load(last, 0))) viz.next({ random: true, blendSeconds: 0 });
     viz.start();
@@ -280,6 +286,9 @@
       peter: s.peterPicks ? window.gridPeterPicks : null,
     });
     viz.setHidden(lists.hidden);
+    // Classic Winamp mode: kun MilkDrops egen pakke fra Winamp (winamp-classics.js, names).
+    const classics = window.gridPresetsWinampClassics;
+    viz.setOnly(s.classicMode && classics ? classics.names : null);
     viz.setFavorites(lists.favorites);
   }
 
@@ -492,7 +501,6 @@
     state.settings.music = { ...state.settings.music, ...patch };
     saveSettingsSoon({ music: patch });
     music.setOptions({ agc: state.settings.music.agc, latencyMs: state.settings.music.latencyMs });
-    if (viz) viz.setPunch(state.settings.music.punch);
     renderVizToggles();
   }
 
@@ -505,12 +513,18 @@
     $('set-random').checked = v.random;
     $('set-cycle').value = String(v.cycleSeconds);
     $('set-blend').value = String(v.blendSeconds);
+    $('set-max-fps').value = String(v.maxFps);
+    $('set-reactivity').value = String(Math.round(v.reactivity * 100));
+    // Tempo og reaktion (Peter 05-10-2026: "for kaotisk/for hurtigt" til en fest); se visualizer.js.
+    if (viz) {
+      viz.setMaxFps(v.maxFps);
+      viz.setReactivity(REVIEW ? 1 : v.reactivity);
+    }
     $('set-beatsync').checked = m.beatSync;
     $('set-sections').checked = m.sectionChanges;
     $('set-hardcuts').checked = m.hardCuts;
     $('set-smart').checked = m.smartSelection;
     $('set-agc').checked = m.agc;
-    $('set-punch').checked = m.punch;
     $('set-latency').value = String(m.latencyMs);
   }
 
@@ -547,6 +561,7 @@
       events = events.concat(pendingMusicEvents);
       pendingMusicEvents = [];
     }
+    events = songMemoryFrame(now, events);
     for (const e of events) {
       if (e.type === 'beat' && drewShow) drewShow.beat(e);
       if (tronOverlay) {
@@ -579,7 +594,32 @@
       $('lcd-bpm').textContent = engineState.bpm ? `${Math.round(engineState.bpm)} BPM` : '--- BPM';
       $('lcd-part').textContent = engineState.silent ? t('lcd.silent') : t('lcd.part', { n: engineState.sectionIndex });
     }
-    requestAnimationFrame(musicLoop);
+    scheduleMusicLoop();
+  }
+
+  // Musikmotoren (og sanghukommelsen) skal også køre, når vinduet er minimeret. Så stopper Chromium
+  // requestAnimationFrame helt, så den kører på en timer i stedet (ca. 30 gange i sekundet, uden at tegne).
+  let musicTimer = null;
+  let musicFrame = null;
+  function scheduleMusicLoop() {
+    if (document.hidden) musicTimer = setTimeout(runMusicLoop, 33);
+    else musicFrame = requestAnimationFrame(runMusicLoop);
+  }
+
+  function runMusicLoop() {
+    musicTimer = null;
+    musicFrame = null;
+    musicLoop();
+  }
+
+  /** Ved skift mellem synligt og skjult: afløs den ventende planlægning, så løkken ikke går i stå eller kører dobbelt. */
+  function rescheduleMusicLoop() {
+    if (musicTimer === null && musicFrame === null) return; // løkken kører ikke endnu
+    clearTimeout(musicTimer);
+    if (musicFrame !== null) cancelAnimationFrame(musicFrame);
+    musicTimer = null;
+    musicFrame = null;
+    scheduleMusicLoop();
   }
 
   // ---------- Fuld skærm ----------
@@ -609,7 +649,10 @@
 
   function showCurrentTitle() {
     const track = (state.playback && state.playback.item) || displayTracks()[state.selectedIndex];
-    if (viz && track) viz.showTitle(F.trackLabel(track));
+    if (!viz || !track) return;
+    // Med sangens mærker fra sanghukommelsen (genrer fra Spotify, tempo, drops ...), når de kendes.
+    const tags = song && song.id === track.id ? (song.entry && song.entry.tags) || song.genres || [] : [];
+    viz.showTitle(tags.length ? `${F.trackLabel(track)} · ${tags.slice(0, 4).join(', ')}` : F.trackLabel(track));
   }
 
   // ---------- Lydfangst ----------
@@ -768,6 +811,8 @@
     $('volume').disabled = !s.loggedIn;
     $('redirect-uri').textContent = s.redirectUri || state.settings.redirectUri || '';
     $('use-built-in').hidden = Boolean(state.settings.builtInClientId);
+    // Uden Spotify visualiseres al lyd på pc'en, og musikmotoren finder selv nye numre (setAudioOnly).
+    if (music && music.engine) music.engine.setAudioOnly(!s.loggedIn);
     if (!s.loggedIn) {
       state.playback = null;
       state.lastTrackId = null;
@@ -930,13 +975,141 @@
   }
 
   async function pollPlayback() {
-    if (!state.spotify.loggedIn || document.hidden) return;
+    // Også når vinduet er minimeret: ellers opdages nye numre ikke, og sanghukommelsen mister dem (05-10-2026).
+    if (!state.spotify.loggedIn) return;
     try {
       applyPlayback(await call(bridge.spotify.playbackState()));
     } catch (err) {
       if (['NOT_LOGGED_IN', 'INVALID_CLIENT'].includes(err.code)) refreshSpotifyStatus();
       else if (!['NETWORK', 'RATE_LIMITED', 'QUOTA_EXCEEDED'].includes(err.code)) console.warn('Afspillerstatus:', err);
     }
+  }
+
+  // ---------- Sanghukommelse (src/shared/song-memory.js) ----------
+  // Med Spotify kendes nummerets id og positionen i nummeret. Mens det spiller, noteres musikmotorens fund efter
+  // positionen; når det slutter, gemmes de og flettes med de tidligere gange. Spilles nummeret igen, kendes tempoet
+  // fra start, og kendte drops og nye dele fyres på det rigtige sekund i stedet for at vente på, at de høres
+  // (Peter 05-10-2026). Kun målinger, aldrig lyd.
+  const SM = window.VisampSongMemory;
+  let song = null; // { id, item, entry, recorder, known: {drop, section}, fired: Set, lastPos }
+
+  /** Positionen i det nummer, Spotify spiller (s), ud fra sidste afspillerstatus. */
+  function songPosition() {
+    const pb = state.playback;
+    if (!pb || !pb.item || !Number.isFinite(pb.progressMs)) return null;
+    const extra = pb.isPlaying ? performance.now() - state.playbackReceivedAt : 0;
+    return (pb.progressMs + extra) / 1000;
+  }
+
+  function finishSong() {
+    if (!song) return;
+    const done = song;
+    song = null;
+    const analysis = done.recorder.finish((done.item.durationMs || 0) / 1000);
+    if (!analysis) return;
+    const meta = { name: done.item.name, artists: done.item.artists, durationMs: done.item.durationMs, genres: done.genres };
+    const entry = SM.mergeSong(done.entry, analysis, meta);
+    call(bridge.songs.put(done.id, entry)).catch((err) => console.warn('Could not save the song memory:', err));
+  }
+
+  async function startSong(item) {
+    finishSong();
+    if (!SM || !item || !item.id || item.type === 'episode' || state.info.selftest) return;
+    const pos = songPosition() || 0;
+    const current = {
+      id: item.id,
+      item,
+      entry: null,
+      genres: null,
+      recorder: new SM.SongRecorder({ id: item.id, startPos: pos }),
+      known: { drop: [], section: [] },
+      fired: new Set(),
+      lastPos: pos,
+    };
+    song = current;
+    const [entry, genres] = await Promise.all([
+      call(bridge.songs.get(item.id)).catch(() => null),
+      call(bridge.songs.genres(item.artistIds || [])).catch(() => []),
+    ]);
+    if (song !== current) return; // nyt nummer imens
+    current.entry = entry;
+    current.genres = genres;
+    if (entry) {
+      current.known = { drop: SM.knownEvents(entry, 'drop'), section: SM.knownEvents(entry, 'section') };
+      if (entry.bpm) music.engine.setKnownTempo(entry.bpm);
+      // Det, der allerede er passeret, fyres ikke.
+      for (const kind of ['drop', 'section']) for (const p of current.known[kind]) if (p < pos - 0.5) current.fired.add(`${kind}:${p}`);
+    }
+  }
+
+  /** Hvert billede: optag motorens fund, fyr de kendte på deres sekund, og fjern dem, der nu kommer to gange. */
+  function songMemoryFrame(now, events) {
+    if (!song) return events;
+    const pos = songPosition();
+    if (pos === null) return events;
+    if (pos < song.lastPos - 2) {
+      // Spolet tilbage: de kendte efter den nye position må fyres igen.
+      for (const key of [...song.fired]) if (Number(key.split(':')[1]) > pos) song.fired.delete(key);
+    }
+    song.lastPos = pos;
+    const st = music.engine.state;
+    song.recorder.frame(pos, { bpm: st.bpm, tempoValid: st.tempoValid, rmsDb: 20 * Math.log10(Math.max(music.lastRms || 0, 1e-6)) });
+    // De hørte fund noteres (ikke de planlagte, så hukommelsen ikke bekræfter sig selv).
+    for (const e of events) {
+      if (e.planned) continue;
+      if (e.type === 'drop') song.recorder.event('drop', pos);
+      else if (e.type === 'section') song.recorder.event('section', pos);
+      else if (e.type === 'buildup') song.recorder.event('build', pos);
+    }
+    const near = (kind, p, before, after) => song.known[kind].some((k) => p >= k - before && p <= k + after);
+    // Hørte drops og dele tæt på et kendt fjernes: det kendte fyres på sit sekund i stedet.
+    const out = events.filter((e) => {
+      if (e.planned) return true;
+      if (e.type === 'drop') return !near('drop', pos, 2, 2);
+      if (e.type === 'section') return !near('section', pos, 6, 6);
+      return true;
+    });
+    for (const kind of ['drop', 'section']) {
+      for (const p of song.known[kind]) {
+        const key = `${kind}:${p}`;
+        if (song.fired.has(key) || pos < p || pos > p + 1) continue;
+        song.fired.add(key);
+        out.push({ type: kind, t: now, planned: true, songPos: p });
+      }
+    }
+    return out;
+  }
+
+  // Playlister og albums, der ikke kunne hentes (fx Spotifys egne playlister, som 2026-reglerne spærrer): prøves
+  // ikke igen ved hver afspillerstatus.
+  const followFailed = new Set();
+
+  /**
+   * Spiller Spotify en anden playliste eller et andet album end det viste, hentes det af sig selv (Peter
+   * 05-10-2026). Kun playlister og albums; kunstnere, "Liked Songs" og podcasts har ingen liste at vise her.
+   */
+  let lastSpotifyContext = null;
+  function followSpotifyContext(pb, { force = false } = {}) {
+    if (state.settings.followSpotify === false || !pb || !pb.contextUri || state.loading) return;
+    // Kun når Spotify skifter til noget andet: har brugeren selv indsat et link, mens Spotify spiller det gamle,
+    // bliver det stående.
+    if (!force && pb.contextUri === lastSpotifyContext) return;
+    lastSpotifyContext = pb.contextUri;
+    const parts = pb.contextUri.split(':');
+    const type = parts[parts.length - 2];
+    const id = parts[parts.length - 1];
+    if (!['playlist', 'album'].includes(type) || !id) return;
+    if (state.collection && state.collection.uri === pb.contextUri) return;
+    if (followFailed.has(pb.contextUri)) return;
+    const link = `https://open.spotify.com/${type}/${id}`;
+    loadCollection(link, { quiet: true }).then((ok) => {
+      if (!ok) {
+        followFailed.add(pb.contextUri);
+        return;
+      }
+      saveSettingsSoon({ lastInput: link });
+      toast(t('pl.followed', { name: state.collection.name }), 'info', 2500);
+    });
   }
 
   function applyPlayback(pb) {
@@ -949,6 +1122,7 @@
     if (item && item.id !== state.lastTrackId) {
       const firstSeen = state.lastTrackId === null;
       state.lastTrackId = item.id;
+      startSong(item); // sanghukommelsen: gem det forrige, hent det, der vides om dette
       if (viz) viz.showTitle(F.trackLabel(item)); // som MilkDrop, når et nyt nummer starter
       if (!firstSeen) {
         // Nyt nummer: musikmotoren glemmer den forrige sang, lydniveauet måles forfra, og instruktøren
@@ -962,6 +1136,7 @@
       if (c && c.itemsRestricted && pb.contextUri === c.uri) refreshQueue();
     }
     if (pb && pb.isPlaying) state.stopped = false;
+    followSpotifyContext(pb);
     list.setCurrent(findCurrentIndex());
 
     const device = pb && pb.device;
@@ -1228,8 +1403,7 @@
         paused: audio.paused,
         currentTime: Math.round(audio.currentTime * 100) / 100,
         readyState: audio.readyState,
-        // Fire decimaler: med --quiet er lydstyrken 0,0036, som to decimaler viste som 0 (selvtesten slog fejl, 02-10-2026).
-        volume: Math.round(audio.volume * 10000) / 10000,
+        volume: Math.round(audio.volume * 10000) / 10000, // 4 decimaler: den stille selvtest ligger på ca. 0,002
         error: audio.error ? audio.error.code : null,
         src: audio.currentSrc,
       }),
@@ -1443,6 +1617,14 @@
         setTheme('grid');
         toast(t('term.tronBlue'));
         return Promise.resolve(true);
+      case 'dino': {
+        // Jurassic Grid til og fra: temaet skifter, og cirka hvert tiende preset får en dinosaur. Gemmes som temaet.
+        const on = currentTheme() !== 'jurassic';
+        setTheme(on ? 'jurassic' : 'grid');
+        toast(t(on ? 'term.dino.on' : 'term.dino.off'));
+        if (on && viz) nextPreset({ hardCut: false });
+        return Promise.resolve(true);
+      }
       case 'overlay': {
         // "tron": Tron-laget over visualiseringen til og fra (også i terminalen, se termRun).
         const on = !tronOn;
@@ -1597,6 +1779,15 @@
         setTheme('grid');
         termPrint([t('term.tronBlue')]);
         break;
+      case 'dino':
+      case 'jurassic': {
+        // Jurassic Grid til og fra (også fra link-feltet).
+        const on = currentTheme() !== 'jurassic';
+        setTheme(on ? 'jurassic' : 'grid');
+        if (on && viz) nextPreset({ hardCut: false });
+        termPrint([t(on ? 'term.dino.on' : 'term.dino.off')]);
+        break;
+      }
       case 'trongrid': {
         // Tron-laget over visualiseringen, til og fra (også fra link-feltet). Huskes ikke: det starter slukket.
         const on = !tronOn;
@@ -1674,6 +1865,7 @@
   let guideMeterTimer = null;
 
   function openGuide(page = 0) {
+    GUIDE_PAGES = GUIDE_FULL;
     guidePage = page;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     $('guide-dialog').showModal();
@@ -1686,7 +1878,9 @@
     $('guide-step').textContent = t('guide.step', { n: guidePage + 1, total: GUIDE_PAGES.length });
     $('guide-back').hidden = guidePage === 0;
     $('guide-skip').hidden = name === 'done';
-    $('guide-next').textContent = t(name === 'done' ? 'guide.finish' : 'guide.next');
+    $('guide-next').textContent = t(name === 'done' ? 'guide.finish' : name === 'welcome' ? 'guide.useSpotify' : 'guide.next');
+    $('guide-audio-only').hidden = name !== 'welcome';
+    $('guide-sound-text').textContent = t(GUIDE_PAGES === GUIDE_AUDIO ? 'guide.sound.textAny' : 'guide.sound.text');
     clearInterval(guideMeterTimer);
     guideMeterTimer = null;
     if (name === 'login') renderGuideLogin();
@@ -1767,6 +1961,8 @@
     $('set-init-volume').value = String(Math.round(100 * (Number.isFinite(state.settings.initVolume) ? state.settings.initVolume : 1)));
     $('set-share-votes').checked = state.settings.shareVotes === true;
     $('set-peter-picks').checked = state.settings.peterPicks === true;
+    $('set-classic').checked = state.settings.classicMode === true;
+    $('set-follow-spotify').checked = state.settings.followSpotify !== false;
     renderSpotifyStatus();
     renderVizToggles();
     renderCaptureStatus();
@@ -1784,9 +1980,33 @@
 
   function filterPresets(query) {
     const needle = query.trim().toLowerCase();
+    // Gruppens overskrift skjules, når ingen af dens presets passer.
+    let header = null;
+    let shown = 0;
+    const closeGroup = () => {
+      if (header) header.hidden = shown === 0;
+    };
     for (const li of $('preset-list').children) {
+      if (li.classList.contains('preset-group')) {
+        closeGroup();
+        header = li;
+        shown = 0;
+        continue;
+      }
       li.hidden = Boolean(needle) && !li.dataset.name.toLowerCase().includes(needle);
+      if (!li.hidden) shown += 1;
     }
+    closeGroup();
+  }
+
+  /** Er presettet en af Winamp-klassikerne (MilkDrops egen pakke, winamp-classics.js)? */
+  let classicNames = null;
+  function isClassic(name) {
+    if (!classicNames) {
+      const pack = window.gridPresetsWinampClassics;
+      classicNames = new Set(((pack && pack.names) || []).map((n) => n.toLowerCase()));
+    }
+    return classicNames.has(String(name).toLowerCase());
   }
 
   /** En række i preset-listen: ★ for favoritter, overstreget for derezzede (med ↺ for at få det tilbage). */
@@ -1819,7 +2039,7 @@
   }
 
   function updatePresetCount() {
-    const hidden = viz.allNames.length - viz.names.length; // kun presets, der findes (Peters liste har også fjernede)
+    const hidden = viz.allNames.filter((n) => lists.hidden.has(n)).length; // kun presets, der findes (Peters liste har også fjernede)
     const favs = viz.allNames.filter((n) => lists.favorites.has(n)).length;
     $('preset-count').textContent = t('presets.count', { count: viz.names.length, favs, hidden });
   }
@@ -1830,82 +2050,187 @@
     // Bygges hver gang, så favoritter og derezzede altid passer.
     const hiddenSet = lists.hidden;
     const fragment = document.createDocumentFragment();
-    for (const name of viz.allNames) fragment.append(presetRow(name, hiddenSet.has(name)));
+    // To grupper: Winamp-klassikerne (MilkDrops egen pakke) og udvidelserne (alt det andet).
+    const groups = [
+      ['presets.group.classic', viz.allNames.filter((n) => isClassic(n))],
+      ['presets.group.expansions', viz.allNames.filter((n) => !isClassic(n))],
+    ];
+    for (const [key, names] of groups) {
+      if (!names.length) continue;
+      const header = document.createElement('li');
+      header.className = 'preset-group';
+      header.textContent = t(key, { count: names.length });
+      fragment.append(header);
+      for (const name of names) fragment.append(presetRow(name, hiddenSet.has(name)));
+    }
     listEl.replaceChildren(fragment);
     updatePresetCount();
     $('preset-filter').value = '';
     filterPresets('');
     markCurrentPreset();
     $('presets-dialog').showModal();
-    dockPresets();
+    // Vinduet skal have sin plads og højde i kolonnen, før der rulles til det viste preset; ellers rulles der i en
+    // liste uden højde, og den bliver stående øverst (Peter 05-10-2026: "åbner ikke altid det preset, jeg er i").
+    dockDialogs();
     $('preset-filter').focus();
-    const current = listEl.querySelector('li.current');
-    if (current) current.scrollIntoView({ block: 'center' });
+    requestAnimationFrame(() => {
+      const current = listEl.querySelector('li.current');
+      if (!current) return;
+      const top = current.getBoundingClientRect().top - listEl.getBoundingClientRect().top + listEl.scrollTop;
+      listEl.scrollTop = Math.max(0, top - listEl.clientHeight / 2 + current.offsetHeight / 2);
+    });
   }
 
-  // Preset-listen i visualizerens højre side; bredden huskes på pc'en.
-  const PRESET_WIDTH_KEY = 'presetListWidth';
-  const PRESET_MIN_WIDTH = 260;
-  function presetWidth() {
+  // Vinduerne (preset-listen, Settings, hjælpen og guiden) ligger i en kolonne i visualizerens højre side og dækker
+  // aldrig billedet (Peter 05-10-2026; Flynns terminal undtaget). Er flere åbne, deler de kolonnen oven over
+  // hinanden som i en tiling-vindueshåndtering (Omarchy): to får hver halvdelen, tre en tredjedel. De åbnes ikke
+  // modalt, så de kan være åbne samtidig; Esc lukker det senest åbnede. Kolonnens bredde trækkes i venstre kant
+  // og huskes på pc'en.
+  const DOCKED = ['presets-dialog', 'settings-dialog', 'help-dialog', 'guide-dialog'];
+  const DOCK_MIN_WIDTH = 260;
+  const DOCK_WIDTH_KEY = 'dockWidth';
+  const dockOrder = []; // åbne vinduer, ældst først (øverst)
+
+  function dockWidth() {
     try {
-      return Number(localStorage.getItem(PRESET_WIDTH_KEY)) || 420;
+      return Number(localStorage.getItem(DOCK_WIDTH_KEY)) || Number(localStorage.getItem('presetListWidth')) || 440;
     } catch {
-      return 420;
+      return 440;
     }
   }
 
   /**
-   * Listen ved siden af visualizeren, ikke over den: visualizeren gøres smallere med listens bredde (margin), så
-   * hele billedet stadig ses. Visualizeren er gitterets højre kolonne og går helt ud til vinduets kant.
+   * Visualizeren gøres smallere med kolonnens bredde (margin); vinduerne deler kolonnens højde.
    * Under et træk ændres margenen ved hver musebevægelse; visualizeren samler selv størrelsesskiftene
    * (RESIZE_DEBOUNCE_MS i visualizer.js), så Butterchurns teksturer først genoprettes, når trækket står stille.
    */
-  function dockPresets(width = presetWidth()) {
-    const el = $('presets-dialog');
+  function dockDialogs(width) {
+    const open = dockOrder.map((id) => $(id)).filter((el) => el && el.open);
     const wrap = $('viz-wrap');
-    if (!el.open) {
+    if (!open.length) {
       wrap.style.marginRight = '';
-      return;
+      return undefined;
     }
     const r = wrap.getBoundingClientRect();
-    const room = window.innerWidth - r.left; // visualizerens kolonne uden listen
-    const w = Math.round(Math.max(PRESET_MIN_WIDTH, Math.min(width, room - 160)));
+    const room = window.innerWidth - r.left; // visualizerens kolonne uden vinduerne
+    const w = Math.round(Math.max(DOCK_MIN_WIDTH, Math.min(width || dockWidth(), room - 160)));
     wrap.style.marginRight = `${w}px`;
-    el.style.top = `${r.top}px`;
-    el.style.height = `${r.height}px`;
-    el.style.right = '0px';
-    el.style.width = `${w}px`;
+    // Højden fordeles efter vægte (træk i kanten mellem to vinduer, wireDocking); ukendte vinduer vejer 1.
+    const weights = open.map((el) => dockWeights[el.id] || 1);
+    const sum = weights.reduce((a, b) => a + b, 0);
+    let top = r.top;
+    open.forEach((el, i) => {
+      const h = (r.height * weights[i]) / sum;
+      el.style.top = `${Math.round(top)}px`;
+      el.style.height = `${Math.round(h)}px`;
+      el.style.right = '0px';
+      el.style.width = `${w}px`;
+      el.querySelector('.dock-split').hidden = i === open.length - 1; // kun mellem to vinduer
+      top += h;
+    });
     return w;
   }
 
-  function wirePresetResize() {
-    const handle = $('preset-resize');
-    handle.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      handle.setPointerCapture(event.pointerId);
-      handle.classList.add('dragging');
-      const right = $('presets-dialog').getBoundingClientRect().right;
-      let w = presetWidth();
-      const move = (e) => {
-        w = dockPresets(right - e.clientX);
+  // Vinduernes andel af kolonnens højde (relative tal), huskes på pc'en.
+  const DOCK_WEIGHTS_KEY = 'dockWeights';
+  let dockWeights = {};
+  try {
+    dockWeights = JSON.parse(localStorage.getItem(DOCK_WEIGHTS_KEY) || '{}') || {};
+  } catch {
+    dockWeights = {};
+  }
+  const DOCK_MIN_HEIGHT = 120;
+
+  /** Kanten under vinduet `el` trækkes: det og vinduet under det bytter højde. */
+  function dragSplit(el, event) {
+    const open = dockOrder.map((id) => $(id)).filter((d) => d && d.open);
+    const i = open.indexOf(el);
+    const below = open[i + 1];
+    if (i < 0 || !below) return;
+    const split = el.querySelector('.dock-split');
+    event.preventDefault();
+    split.setPointerCapture(event.pointerId);
+    split.classList.add('dragging');
+    const startY = event.clientY;
+    const h1 = el.getBoundingClientRect().height;
+    const h2 = below.getBoundingClientRect().height;
+    // Vægtene sættes i pixel, så de to vinduers samlede andel bliver den samme; de andre røres ikke.
+    const total = open.reduce((a, d) => a + (dockWeights[d.id] || 1), 0);
+    const colHeight = open.reduce((a, d) => a + d.getBoundingClientRect().height, 0);
+    const perPx = total / colHeight;
+    const move = (e) => {
+      const a = Math.max(DOCK_MIN_HEIGHT, Math.min(h1 + h2 - DOCK_MIN_HEIGHT, h1 + (e.clientY - startY)));
+      dockWeights[el.id] = a * perPx;
+      dockWeights[below.id] = (h1 + h2 - a) * perPx;
+      dockDialogs();
+    };
+    const up = () => {
+      split.classList.remove('dragging');
+      split.removeEventListener('pointermove', move);
+      split.removeEventListener('pointerup', up);
+      split.removeEventListener('pointercancel', up);
+      try {
+        localStorage.setItem(DOCK_WEIGHTS_KEY, JSON.stringify(dockWeights));
+      } catch {
+        // uden lager huskes fordelingen bare ikke
+      }
+    };
+    split.addEventListener('pointermove', move);
+    split.addEventListener('pointerup', up);
+    split.addEventListener('pointercancel', up);
+  }
+
+  /** Esc lukker det senest åbnede vindue i kolonnen. Returnerer true, hvis der var et. */
+  function closeTopDocked() {
+    const top = [...dockOrder].reverse().map((id) => $(id)).find((el) => el && el.open);
+    if (!top) return false;
+    top.close();
+    return true;
+  }
+
+  function wireDocking() {
+    for (const id of DOCKED) {
+      const el = $(id);
+      // Alle steder, der åbner vinduet med showModal, åbner det nu i kolonnen, ikke modalt.
+      el.showModal = () => {
+        if (el.open) return;
+        if (!dockOrder.includes(id)) dockOrder.push(id); // med det samme, så rækkefølgen er den, de blev åbnet i
+        HTMLDialogElement.prototype.show.call(el);
       };
-      const up = () => {
-        handle.classList.remove('dragging');
-        handle.removeEventListener('pointermove', move);
-        handle.removeEventListener('pointerup', up);
-        handle.removeEventListener('pointercancel', up);
-        try {
-          localStorage.setItem(PRESET_WIDTH_KEY, String(w));
-        } catch {
-          // uden lager huskes bredden bare ikke
-        }
-      };
-      handle.addEventListener('pointermove', move);
-      handle.addEventListener('pointerup', up);
-      handle.addEventListener('pointercancel', up);
-    });
-    window.addEventListener('resize', () => dockPresets());
-    $('presets-dialog').addEventListener('close', () => dockPresets()); // visualizeren får sin bredde igen
+      new MutationObserver(() => {
+        const i = dockOrder.indexOf(id);
+        if (el.open && i < 0) dockOrder.push(id);
+        if (!el.open && i >= 0) dockOrder.splice(i, 1);
+        dockDialogs();
+      }).observe(el, { attributes: true, attributeFilter: ['open'] });
+      el.querySelector('.dock-split').addEventListener('pointerdown', (event) => dragSplit(el, event));
+      const handle = el.querySelector('.dock-resize');
+      handle.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        handle.setPointerCapture(event.pointerId);
+        handle.classList.add('dragging');
+        const right = el.getBoundingClientRect().right;
+        let w = dockWidth();
+        const move = (e) => {
+          w = dockDialogs(right - e.clientX);
+        };
+        const up = () => {
+          handle.classList.remove('dragging');
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', up);
+          handle.removeEventListener('pointercancel', up);
+          try {
+            localStorage.setItem(DOCK_WIDTH_KEY, String(w));
+          } catch {
+            // uden lager huskes bredden bare ikke
+          }
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+      });
+    }
+    window.addEventListener('resize', () => dockDialogs());
   }
 
   function loadPresetByName(name) {
@@ -2042,6 +2367,18 @@
       state.settings.shareVotes = e.target.checked;
       saveSettingsSoon({ shareVotes: e.target.checked });
     });
+    $('set-follow-spotify').addEventListener('change', (e) => {
+      state.settings.followSpotify = e.target.checked;
+      saveSettingsSoon({ followSpotify: e.target.checked });
+      if (e.target.checked) followSpotifyContext(state.playback, { force: true });
+    });
+    $('set-classic').addEventListener('change', (e) => {
+      state.settings.classicMode = e.target.checked;
+      saveSettingsSoon({ classicMode: e.target.checked });
+      if (!viz || REVIEW) return;
+      applyPresetLists();
+      if (e.target.checked && !viz.names.includes(viz.current)) nextPreset(); // straks over til en klassiker
+    });
     $('set-peter-picks').addEventListener('change', (e) => {
       state.settings.peterPicks = e.target.checked;
       saveSettingsSoon({ peterPicks: e.target.checked });
@@ -2068,12 +2405,16 @@
       const value = Math.min(10, Math.max(0, Number(e.target.value)));
       setVisualizerSetting({ blendSeconds: Number.isFinite(value) ? value : 2.7 });
     });
+    $('set-max-fps').addEventListener('change', (e) => setVisualizerSetting({ maxFps: Number(e.target.value) }));
+    $('set-reactivity').addEventListener('change', (e) => {
+      const value = Math.min(130, Math.max(20, Number(e.target.value))); // over 100 slår hårdere, se setReactivity
+      setVisualizerSetting({ reactivity: Number.isFinite(value) ? value / 100 : 0.7 });
+    });
     $('set-beatsync').addEventListener('change', (e) => setMusicSetting({ beatSync: e.target.checked }));
     $('set-sections').addEventListener('change', (e) => setMusicSetting({ sectionChanges: e.target.checked }));
     $('set-hardcuts').addEventListener('change', (e) => setMusicSetting({ hardCuts: e.target.checked }));
     $('set-smart').addEventListener('change', (e) => setMusicSetting({ smartSelection: e.target.checked }));
     $('set-agc').addEventListener('change', (e) => setMusicSetting({ agc: e.target.checked }));
-    $('set-punch').addEventListener('change', (e) => setMusicSetting({ punch: e.target.checked }));
     $('set-latency').addEventListener('change', (e) => {
       const value = Math.round(Math.min(500, Math.max(0, Number(e.target.value) || 0)));
       setMusicSetting({ latencyMs: value });
@@ -2087,7 +2428,14 @@
       if (GUIDE_PAGES[guidePage] === 'playlist' && $('guide-pl-input').value.trim() && !state.collection) guideLoadPlaylist();
       else guideStep(1);
     });
-    $('guide-back').addEventListener('click', () => guideStep(-1));
+    $('guide-audio-only').addEventListener('click', () => {
+      GUIDE_PAGES = GUIDE_AUDIO;
+      guideStep(1);
+    });
+    $('guide-back').addEventListener('click', () => {
+      if (guidePage === 1) GUIDE_PAGES = GUIDE_FULL; // tilbage til velkomsten: begge veje åbne igen
+      guideStep(-1);
+    });
     $('guide-skip').addEventListener('click', () => $('guide-dialog').close());
     $('guide-login').addEventListener('click', login);
     $('guide-pl-form').addEventListener('submit', (event) => {
@@ -2111,11 +2459,11 @@
     $('term-output').addEventListener('click', () => $('term-input').focus());
 
     // Presets
-    wirePresetResize();
+    wireDocking();
     $('preset-filter').addEventListener('input', (e) => filterPresets(e.target.value));
     $('preset-filter').addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
-      const first = Array.from($('preset-list').children).find((li) => !li.hidden);
+      const first = Array.from($('preset-list').querySelectorAll('li[data-name]')).find((li) => !li.hidden);
       if (first) loadPresetByName(first.dataset.name);
     });
     $('preset-list').addEventListener('click', (event) => {
@@ -2150,14 +2498,22 @@
 
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('visibilitychange', () => {
+      rescheduleMusicLoop();
       if (!document.hidden) pollPlayback();
     });
+    // Det nummer, der spiller, når appen lukkes, gemmes også i sanghukommelsen (ellers først ved næste nummer).
+    window.addEventListener('beforeunload', () => finishSong());
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('mousemove', wakeCursor);
     new ResizeObserver(measureMarquee).observe($('marquee'));
   }
 
   function onKeyDown(event) {
+    // Vinduerne i kolonnen er ikke modale, så Esc lukker dem her (det senest åbnede først).
+    if (event.key === 'Escape' && !document.fullscreenElement && closeTopDocked()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'F1') {
       event.preventDefault();
       $('help-dialog').showModal();
@@ -2171,7 +2527,12 @@
       return;
     }
     if (isTyping(event.target) || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (document.querySelector('dialog[open]')) return;
+    // Vinduerne i kolonnen dækker ikke billedet, så genvejene virker, mens de er åbne (fx L med Settings åben).
+    // Kun Flynns terminal og guiden spærrer. Har en knap eller liste i et vindue fokus, hører mellemrum, Enter og
+    // pilene til den.
+    const blocking = [...document.querySelectorAll('dialog[open]')].some((d) => !DOCKED.includes(d.id) || d.id === 'guide-dialog');
+    if (blocking) return;
+    if (event.target.closest && event.target.closest('dialog') && /^( |Enter|Arrow\w+|Backspace)$/.test(event.key)) return;
 
     // Konami-koden: ↑↑↓↓←→←→BA åbner Game Grid (kun kamp, flere cykler).
     const konami = eggs.key(event.key);
@@ -2372,7 +2733,7 @@
               ...viz.renderInfo(),
             }
           : null,
-        presets: viz ? { count: viz.names.length, current: viz.current, failed: Array.from(viz.failed), transitions: Boolean(viz.transitionsInstalled), punch: Boolean(viz.punchInstalled), measured: Object.keys(window.gridPresetStats || {}).length } : null,
+        presets: viz ? { count: viz.names.length, current: viz.current, failed: Array.from(viz.failed), transitions: Boolean(viz.transitionsInstalled), reactivity: Boolean(viz.reactivityInstalled), measured: Object.keys(window.gridPresetStats || {}).length } : null,
         media,
         ui: {
           theme: currentTheme(),
@@ -2398,6 +2759,12 @@
       if (view === 'settings') openSettings();
       else if (view === 'presets') openPresets();
       else if (view === 'help') $('help-dialog').showModal();
+      else if (view === 'docked-stack') {
+        // Tre vinduer i kolonnen på én gang: de skal dele højden, og billedet må ikke dækkes.
+        openPresets();
+        openSettings();
+        $('help-dialog').showModal();
+      }
       else if (view === 'terminal') {
         openTerminal();
         termRun('cat easter_eggs.txt');
@@ -2543,6 +2910,7 @@
 
     audioContext = new AudioContext({ latencyHint: 'interactive' });
     music = new window.Visamp.MusicListener(audioContext);
+    music.engine.setAudioOnly(!state.spotify.loggedIn); // opdateres af renderSpotifyStatus ved login/log ud
     music.setOptions({ agc: state.settings.music.agc, latencyMs: state.settings.music.latencyMs });
     director = new window.VisampMusic.PresetDirector();
     beatDot = $('beat-dot');
@@ -2582,7 +2950,7 @@
       state.outputDevice = null;
     }
     await startCapture();
-    requestAnimationFrame(musicLoop);
+    scheduleMusicLoop();
     setInterval(lcdTick, LCD_TICK_MS);
     setInterval(pollPlayback, POLL_MS);
     pollPlayback();
